@@ -13,8 +13,9 @@ sealed class PpasoWorker(Func<Process> launch, WorkerHealth health, int loadMs=1
 {
     public Process? Child { get; private set; }
 
-    public static Process Start(int threads) =>
-        Process.Start(new ProcessStartInfo("ppaso/local/python/python.exe",$"-B -X utf8 ppaso/worker.py {threads}") {
+    public static Process Start(int threads, string? folder=null) =>
+        Process.Start(new ProcessStartInfo(Path.Combine(folder ?? Environment.CurrentDirectory,"ppaso/local/python/python.exe"),$"-B -X utf8 ppaso/worker.py {threads}") {
+            WorkingDirectory=folder ?? Environment.CurrentDirectory,
             UseShellExecute=false, RedirectStandardInput=true, RedirectStandardOutput=true, CreateNoWindow=true
         }) ?? throw new IOException("Ppaso 실행 실패");
 

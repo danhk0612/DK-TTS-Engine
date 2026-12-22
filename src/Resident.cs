@@ -174,6 +174,7 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
             throw new ArgumentException("지원하지 않는 엔진 설정입니다.");
         if (!Preferences.Engines.Contains(settings.Name)) throw new ArgumentException("이 패키지에 포함되지 않은 엔진입니다.");
         if (settings == current) { engine!.Prepare(); return; }
+        if (!Preferences.Available(settings.Name)) throw new IOException("모델 관리에서 먼저 다운로드하세요.");
         current = null;
         engine?.Dispose();
         engine = null;

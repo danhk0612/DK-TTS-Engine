@@ -11,6 +11,7 @@ sealed record Preferences
 {
     public static readonly string Edition = ReadEdition();
     public static readonly string[] Engines = Edition switch {
+        "Download" => ["windows","ppaso","supertonic"],
         "Lite" => ["windows"], "Standard" => ["ppaso","windows"], _ => ["ppaso","supertonic","windows"]
     };
     static string ReadEdition()
@@ -18,9 +19,30 @@ sealed record Preferences
         string path=Path.Combine(Path.GetDirectoryName(typeof(Preferences).Assembly.Location)!,"edition.txt");
         if (!File.Exists(path)) return "Full";
         string edition=File.ReadAllText(path).Trim();
-        return edition is "Full" or "Standard" or "Lite" ? edition : throw new InvalidDataException("패키지 판 정보 오류");
+        return edition is "Download" or "Full" or "Standard" or "Lite" ? edition : throw new InvalidDataException("패키지 판 정보 오류");
     }
-    Preferences ForInstallation() => Engines.Contains(Engine) ? this :
+    internal static string ModelRoot(string name)
+    {
+        if (name is not ("ppaso" or "supertonic")) throw new ArgumentException("모델 이름 오류");
+        return Path.Combine(AppContext.BaseDirectory,"downloads",name);
+    }
+
+    internal static string? ActiveFolder(string name)
+    {
+        var root=ModelRoot(name);
+        string id;
+        try { id=File.ReadAllText(Path.Combine(root,"active")); }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        if (!Guid.TryParseExact(id,"N",out var guid)) return null;
+        var folder=Path.Combine(root,guid.ToString("N"));
+        return File.Exists(Path.Combine(folder,"installed.json")) ? folder : null;
+    }
+
+    internal static bool Available(string name) =>
+        Edition!="Download" || name=="windows" || ActiveFolder(name)!=null;
+
+    Preferences ForInstallation() => Engines.Contains(Engine) && Available(Engine) ? this :
         this with { Engine=Engines[0], Speaker=0, Speed=1 };
 
     public string Engine { get; init; } = Engines[0];

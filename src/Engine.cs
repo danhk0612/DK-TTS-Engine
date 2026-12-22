@@ -20,26 +20,30 @@ sealed class Engine : IDisposable
         this.worker=worker;
     }
 
-    public Engine(string name, int threads, int speaker, WorkerHealth? health=null, CancellationToken token=default)
+    public Engine(string name, int threads, int speaker, WorkerHealth? health=null, CancellationToken token=default, string? probe=null)
     {
         if (!Preferences.Engines.Contains(name)) throw new ArgumentException("이 패키지에 포함되지 않은 엔진입니다.");
         if (threads is < 1 or > 2) throw new ArgumentException("스레드 오류");
+        string folder=probe ?? (Preferences.Edition=="Download" && name!="windows"
+            ? Preferences.ActiveFolder(name) ?? throw new IOException("모델 관리에서 먼저 다운로드하세요.")
+            : Environment.CurrentDirectory);
         if (name == "ppaso")
         {
             if (speaker != 0) throw new ArgumentException("Ppaso는 화자 0만 지원합니다.");
             using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            foreach (var line in File.ReadLines("ppaso/model.sha256"))
+            foreach (var line in File.ReadLines(Path.Combine(folder,"ppaso/model.sha256")))
             {
                 var fields = line.Split("  ", 2);
-                using var file = File.OpenRead(Path.Combine("ppaso/local/model", fields[1]));
+                using var file = File.OpenRead(Path.Combine(folder,"ppaso/local/model", fields[1]));
                 var actual = SHA256.HashData(file);
                 if (Convert.ToHexString(actual) != fields[0]) throw new InvalidDataException("Ppaso 자산 불일치");
                 digest.AppendData(actual);
             }
             foreach (string file in new[] {"ppaso/worker.py","ppaso/reading.py","ppaso/requirements.txt"})
-                digest.AppendData(SHA256.HashData(File.ReadAllBytes(file)));
-            Id = $"ppaso/53d09664/{threads}/{Convert.ToHexString(digest.GetHashAndReset())}";
-            worker = new PpasoWorker(() => PpasoWorker.Start(threads), health ?? new());
+                digest.AppendData(SHA256.HashData(File.ReadAllBytes(Path.Combine(folder,file))));
+            string source=Preferences.Edition=="Download" ? "download" : "53d09664";
+            Id = $"ppaso/{source}/{threads}/{Convert.ToHexString(digest.GetHashAndReset())}";
+            worker = new PpasoWorker(() => PpasoWorker.Start(threads,folder), health ?? new());
             worker.Prepare(token);
             return;
         }
@@ -57,7 +61,7 @@ sealed class Engine : IDisposable
             return;
         }
         if (name != "supertonic") throw new ArgumentException("엔진 또는 스레드 오류");
-        string FileName(string file) => Path.Combine("model", file);
+        string FileName(string file) => Path.Combine(folder,"model", file);
         var config = new OfflineTtsConfig();
         config.Model.NumThreads = threads;
         config.Model.Supertonic = new() {

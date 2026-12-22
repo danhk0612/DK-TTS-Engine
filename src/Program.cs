@@ -9,6 +9,14 @@ var options = new Dictionary<string,string>();
 string Option(string key, string fallback) => options.GetValueOrDefault("--"+key,fallback);
 try
 {
+    if (args is ["--probe-model", var model, var slot] && Preferences.Edition=="Download" &&
+        Guid.TryParseExact(slot,"N",out var id))
+    {
+        var path=Path.Combine(Preferences.ModelRoot(model),id.ToString("N"));
+        using var probe=new Engine(model,2,0,probe:path);
+        var sample=probe.Generate(new Request("시험입니다."));
+        return sample.Pcm.Length>2048 && sample.Pcm.Any(b=>b!=0) ? 0 : 1;
+    }
     if (args is ["--version"])
     {
         Console.WriteLine($"DK TTS Engine {ProductBuild.Version} ({Preferences.Edition}, Windows x64)");

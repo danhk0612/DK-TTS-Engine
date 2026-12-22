@@ -2,11 +2,29 @@
 
 Windows x64에서 한국어 안내 문장을 WAV로 만들고 재생하는 상주형 음성 합성 프로그램입니다. 트레이에서 설정을 관리하고, 명령줄이나 로컬 HTTP로 다른 프로그램과 연동할 수 있습니다. 같은 조건으로 요청한 전체 문장의 WAV를 재사용합니다.
 
-**1.0.0-preview.6 · 소스 공개판**  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
+**1.0.0-preview.7 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.0.0-preview.7)**  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
+
+## Windows x64 다운로드
+
+| 배포판 | 시작 방법 |
+| --- | --- |
+| [설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.7/DK-TTS-Setup.zip) | 전체 압축을 풀고 payload.zip을 그대로 둔 채 DK-TTS-Setup.exe를 실행합니다. |
+| [무설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.7/DK-TTS-Portable.zip) | 쓰기 가능한 새 폴더에 전체 압축을 풉니다. |
+
+두 판 모두 **DK-TTS-Tray.exe**를 실행합니다. 코드 서명이 없는 미리보기판입니다. [SHA-256 목록](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.7/SHA256SUMS.txt)과 다운로드 파일의 해시를 대조하세요. 기존 버전을 종료하고 새 폴더를 사용하세요.
+
+### 음성 선택과 업데이트
+
+- PC에 설치된 Windows 한국어 음성을 사용하거나 **모델 관리**에서 Ppaso 또는 Supertonic 3를 받으세요. 두 모델의 가중치는 ZIP에 포함하지 않습니다.
+- 다운로드 전 출처와 조건을 확인하세요. Ppaso는 전용 Python과 필수 구성 요소를 함께 받으며 Microsoft VC v14 x64 런타임이 필요합니다. Supertonic 3는 [OpenRAIL-M 원문](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE)을 확인하고 동의한 후 사용하세요. 기계 생성 음성임을 명확히 알리세요.
+- **두 모델 업데이트 확인**을 누른 뒤 호환되는 변경이 있으면 해당 모델의 **업데이트**를 선택합니다. 새 저장소나 형식 및 약관 변경은 별도 검토가 필요합니다. 이전 모델 폴더는 유지됩니다.
+- 다운로드나 업데이트 후 트레이 메뉴에서 프로그램을 종료하고 다시 실행한 뒤 엔진을 선택해 **저장 및 적용**을 누릅니다. 자세한 조건은 PACKAGE.md와 THIRD_PARTY_NOTICES.md에 있습니다.
+
+실제 방송 전 출력을 검토하세요. 소방·방재 현장에서 단독 경보 수단으로 사용하지 마세요.
+
+## 소스에서 Lite 빌드하기
 
 ![Windows 한국어 음성을 선택한 DK TTS Engine Lite 설정 창](docs/lite.png)
-
-## Windows 음성으로 시작하기
 
 이 저장소만으로 실행하려면 Lite 구성을 사용하세요. Windows x64, .NET 10 SDK, PowerShell 7, Windows에서 사용할 수 있는 한국어 음성이 필요합니다. 첫 빌드에는 NuGet 패키지 또는 해당 패키지가 들어 있는 로컬 캐시가 필요합니다.
 
@@ -63,7 +81,7 @@ $exe = "$out/DK-TTS-Engine.exe"
 
 ## 제공 범위와 제한
 
-- 음성 모델, 외부 사전, Ppaso 참조 구현과 연동 작업자, 외부 런타임, 설치 키트 및 내부 시험 자료는 포함하지 않습니다. [파이프 예제](examples/pipe.cs)는 Ppaso 구성이 필요합니다. [배치 예제](examples/render.cmd)에는 Lite 엔진 실행 파일 경로를 첫 번째 인수로 전달하세요.
+- 공개 소스 트리에는 음성 모델, 외부 사전, Ppaso 참조 구현과 연동 작업자, 외부 런타임, 설치 키트 및 내부 시험 자료를 포함하지 않습니다. 모델 관리 기능을 사용하려면 위의 Release ZIP을 받으세요. [파이프 예제](examples/pipe.cs)는 Ppaso 구성이 필요합니다. [배치 예제](examples/render.cmd)에는 Lite 엔진 실행 파일 경로를 첫 번째 인수로 전달하세요.
 - 트레이만 별도 폴더에 빌드하면 엔진을 찾지 못합니다. 위의 동일 폴더 게시 절차를 따르세요. 내부 예문 파일을 읽는 시험 모드는 공개 소스만으로 실행할 수 없습니다.
 - 생성물은 기계 합성 음성입니다. 안내에 사용하기 전 문장과 실제 출력을 검토하세요. 소방설비 적합성 평가를 받지 않았으며 단독 경보 수단으로 사용하지 마세요.
 

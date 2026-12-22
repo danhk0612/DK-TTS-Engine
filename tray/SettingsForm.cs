@@ -69,13 +69,28 @@ sealed class SettingsForm : Form
         var header=Put(this,new Panel{BackColor=Ink},0,0,534,78);
         Put(header,new PictureBox{Image=logo,SizeMode=PictureBoxSizeMode.Zoom},23,18,42,42);
         Put(header,new Label{Text=Text,ForeColor=Color.White,Font=new Font("Segoe UI",16,FontStyle.Bold)},76,8,225,35);
-        Put(header,new Label{Text=$"{Preferences.Edition}  ·  v{ProductBuild.Version}",ForeColor=Color.FromArgb(181,200,216),
+        Put(header,new Label{Text=$"{(Preferences.Edition=="Download" ? "모델 선택형" : Preferences.Edition)}  ·  v{ProductBuild.Version}",ForeColor=Color.FromArgb(181,200,216),
             Font=new Font("Segoe UI",9)},78,44,226,23);
         state=Put(header,new Label{Text="엔진 준비 중",ForeColor=Color.FromArgb(129,238,212),
             TextAlign=ContentAlignment.MiddleRight},305,21,205,36);
 
         var speech=Put(this,new Panel{BackColor=Color.White},20,95,494,196);
         Caption(speech,"음성 합성",18,10,160,true);
+        if (Preferences.Edition=="Download")
+        {
+            var models=Put(speech,new Button { Text="모델 관리", Name="models", ForeColor=Accent,
+                BackColor=Color.White, FlatStyle=FlatStyle.Flat },350,7,124,32);
+            models.Click+=(_,_)=>{
+                if (busy) return;
+                try
+                {
+                    using var dialog=new ModelsForm();
+                    dialog.ShowDialog(this);
+                    UpdateNotice();
+                }
+                catch (Exception error) { MessageBox.Show(this,error.Message,"모델 관리"); }
+            };
+        }
         Caption(speech,"엔진",18,44,185);
         Caption(speech,"화자",248,44,210);
         engine=Choice(speech,"엔진",18,72,210);
@@ -150,7 +165,7 @@ sealed class SettingsForm : Form
         menu.Items.Add("재생 중지",null,async (_,_)=>await Run(async ()=>ShowStatus(await Controller.Run("play-stop",true))));
         menu.Items.Add("대기열 비우기",null,async (_,_)=>await Run(async ()=>ShowStatus(await Controller.Run("queue-clear",true))));
         menu.Items.Add("프로그램 정보",null,(_,_)=>MessageBox.Show(this,
-            $"DK TTS Engine v{ProductBuild.Version} · {Preferences.Edition} · Windows x64\n내부 검증판 · 기계 생성 합성 음성\n사용 조건은 PACKAGE.md를 확인하세요.",
+            $"DK TTS Engine v{ProductBuild.Version} · {Preferences.Edition} · Windows x64\n미리보기판 · 기계 생성 합성 음성\n사용 조건은 PACKAGE.md를 확인하세요.",
             Text,MessageBoxButtons.OK,MessageBoxIcon.Information));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("DK TTS Engine 종료",null,async (_,_)=>await ExitEngine());
@@ -258,6 +273,12 @@ sealed class SettingsForm : Form
         try { windows=await Controller.Voices(); }
         catch (IOException) { windows=[]; }
         if (Engines[engine.SelectedIndex]=="windows") SetVoice();
+        if (Preferences.Edition=="Download" && saved.Engine=="windows" && windows.Length==0)
+        {
+            state.Text="음성 선택 필요";
+            OpenSettings();
+            return;
+        }
         ShowStatus(await Controller.Apply(saved,false));
     });
 
@@ -310,13 +331,15 @@ sealed class SettingsForm : Form
     void UpdateNotice()
     {
         if (updating || busy || editingEngine==null) return;
-        bool valid=voice.SelectedIndex>=0;
+        bool missing=!Preferences.Available(editingEngine);
+        bool valid=!missing && voice.SelectedIndex>=0;
         bool changed=ReadInputs()!=saved;
         save.Enabled=valid;
         undo.Visible=changed;
         undo.Enabled=changed;
         note.ForeColor=!valid || changed ? Color.FromArgb(157,74,15) : Muted;
-        note.Text=!valid ? "한국어 음성이 없습니다. 음성 설치를 확인하세요."
+        note.Text=missing || (!valid && Preferences.Edition=="Download") ? "모델 관리에서 선택한 모델을 다운로드하세요."
+            : !valid ? "한국어 음성이 없습니다. 음성 설치를 확인하세요."
             : changed ? "저장하지 않은 변경 사항이 있습니다." : "저장된 설정과 같습니다.";
     }
 
