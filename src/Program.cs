@@ -56,7 +56,9 @@ try
     var defaults = mode is "render" or "start" or "http" ? Preferences.Load(root) : new Preferences();
     int port = int.Parse(Option("port",defaults.Port.ToString()));
     if (port is < 1024 or > 65535) throw new ArgumentException("포트 범위 1024~65535");
-    var name = Option("engine",resident ? defaults.Engine : "supertonic");
+    var name = Option("engine",resident ? defaults.EngineFor(mode) : "supertonic");
+    if (name==Preferences.CloudEngine && mode!="http")
+        throw new ArgumentException("cloud-only는 HTTP 서버에서만 사용할 수 있습니다.");
     bool same = resident && name==defaults.Engine;
     int threads = int.Parse(Option("threads",same ? defaults.Threads.ToString() : "1"));
     int speaker = int.Parse(Option("speaker",same ? defaults.Speaker.ToString() : "0"));

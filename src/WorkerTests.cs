@@ -8,7 +8,7 @@ static class WorkerTests
         const string wait="time.sleep(60)";
         const string ready="o.write(b'OK');o.flush();sys.stdin.readline();";
         const string good=ready+"o.write(bytes([2,0,0,0,1,0]));o.flush();sys.stdin.readline()";
-        foreach (string fault in new[]{"load","header","body","eof","both","reject","odd","oversize","cancelLoad","cancelRender"})
+        foreach (string fault in new[]{"load","header","body","eof","both","reject","odd","oversize","cancelLoad","cancelPrepare","cancelRender"})
         {
             var children=new List<int>();
             var health=new WorkerHealth();
@@ -16,7 +16,7 @@ static class WorkerTests
             {
                 var script = children.Count>0 && (fault!="both" || children.Count>=2) ? good : fault switch
                 {
-                    "load" or "cancelLoad"=>wait,
+                    "load" or "cancelLoad" or "cancelPrepare"=>wait,
                     "odd"=>ready+"o.write(bytes([3,0,0,0]));o.flush();"+wait,
                     "oversize"=>ready+"o.write(bytes([255,255,255,127]));o.flush();"+wait,
                     "body"=>ready+"o.write(bytes([4,0,0,0,1]));o.flush();"+wait,
@@ -36,11 +36,17 @@ static class WorkerTests
             var watch=Stopwatch.StartNew();
             using (var worker=new PpasoWorker(Spawn,health,800,450))
             {
-                if (fault!="cancelLoad") worker.Prepare();
-                if (fault is "cancelLoad" or "cancelRender")
+                if (fault is not ("cancelLoad" or "cancelPrepare")) worker.Prepare();
+                if (fault is "cancelLoad" or "cancelRender" or "cancelPrepare")
                 {
                     using var cancel=new CancellationTokenSource(100);
-                    try { worker.Generate("취소",token:cancel.Token); throw new Exception("취소 누락"); }
+                    using var engine=new Engine("test",worker);
+                    try
+                    {
+                        if (fault=="cancelPrepare") engine.Prepare(cancel.Token);
+                        else worker.Generate("취소",token:cancel.Token);
+                        throw new Exception("취소 누락");
+                    }
                     catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
                     if (worker.Child!=null || health.Failures!=0 || health.RetryAfter!=0 || children.Count!=1 ||
                         !worker.Generate("다음").SequenceEqual(new byte[]{1,0}) || children.Count!=2)
@@ -83,10 +89,10 @@ static class WorkerTests
             Environment.CurrentDirectory=missing.FullName;
             Directory.CreateDirectory("ppaso/local/model");
             File.WriteAllText("ppaso/model.sha256",new string('0',64)+"  missing.onnx");
-            try { using var broken=new Engine("ppaso",2,0); throw new Exception("누락 모델 허용"); }
+            try { using var broken=new Engine("ppaso",2,0,probe:missing.FullName); throw new Exception("누락 모델 허용"); }
             catch (FileNotFoundException) { }
             File.WriteAllText("ppaso/local/model/missing.onnx","bad");
-            try { using var broken=new Engine("ppaso",2,0); throw new Exception("손상 모델 허용"); }
+            try { using var broken=new Engine("ppaso",2,0,probe:missing.FullName); throw new Exception("손상 모델 허용"); }
             catch (InvalidDataException) { }
             Console.WriteLine("PASS missing and corrupted model rejected");
         }
@@ -112,7 +118,12 @@ sealed partial class Resident
 {
     static void CheckHttpRecovery(string path)
     {
-        using var host=new Resident(path,new Playback((_,_)=>throw new Exception()));
+        using var playing=new ManualResetEventSlim();
+        using var host=new Resident(path,new Playback((_,token)=>{
+            playing.Set();
+            if (!token.WaitHandle.WaitOne(15000)) throw new TimeoutException();
+            token.ThrowIfCancellationRequested();
+        }));
         var settings=new Settings("ppaso",2,0);
         int starts=0;
         Process Spawn()
@@ -163,11 +174,16 @@ sealed partial class Resident
         var warm=Post("cached").WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
         double hit=timer.Elapsed.TotalMilliseconds;
         if (!warm.SequenceEqual(expected) || host.hits!=1) throw new Exception("concurrent hit failed");
+        var active=host.playback.Enqueue([1]);
+        if (!playing.Wait(1500)) throw new TimeoutException();
+        var waiting=host.playback.Enqueue([2]);
         timer.Restart();
         using var limit=new CancellationTokenSource(8000);
         if (Submit(host,"http-stop",limit.Token).GetAwaiter().GetResult().Error!=null || host.http!=null)
             throw new Exception("HTTP stop failed");
         double shutdown=timer.Elapsed.TotalMilliseconds;
+        if (active.IsCompleted || waiting.IsCompleted || host.playback.Queued!=1)
+            throw new Exception("listener stop interrupted playback");
         if (shutdown>=2000 || blocked.Result.Length!=0 || queued.Result.Length!=0 ||
             host.engine.Worker!=null || host.health.Failures!=0 || starts!=1 || host.calls!=1)
             throw new Exception("shutdown did not cancel only the pending work");
@@ -183,6 +199,25 @@ sealed partial class Resident
             throw new Exception("stale audio after HTTP restart");
         Console.WriteLine($"PASS restart burst=24 calls=1 hits=23 identical WAV ms={timer.Elapsed.TotalMilliseconds:F2}");
         Console.WriteLine($"PASS loopback cache hit during worker stall ms={hit:F2}, shutdown ms={shutdown:F2}, restart clean");
+        int prepared=starts;
+        host.health.RetryAfter=Environment.TickCount64+10000;
+        try
+        {
+            try { Post("cooldown").GetAwaiter().GetResult();throw new Exception("cooldown ignored"); }
+            catch (HttpRequestException e) when (e.StatusCode==System.Net.HttpStatusCode.ServiceUnavailable) { }
+            if (host.lastIssue is not { kind:"worker",httpStatus:503 } || starts!=prepared)
+                throw new Exception($"missing worker diagnostic {host.lastIssue} starts={starts}");
+        }
+        finally { host.health.RetryAfter=0; }
+        using var pending=host.playback.CheckAvailable(new());
+        host.BeginShutdown();
+        if (!waiting.IsCanceled || !SpinWait.SpinUntil(()=>active.IsCanceled,1000) || host.playback.Queued!=0)
+            throw new Exception("shutdown drained playback");
+        try { host.playback.Enqueue([3]); throw new Exception("new playback after shutdown"); }
+        catch (IOException) { }
+        try { pending.Enqueue([4]); throw new Exception("late handoff after shutdown"); }
+        catch (IOException) { }
+        Console.WriteLine("PASS HTTP stop preserves playback, full shutdown cancels active and queued audio");
     }
 
     static async Task<Reply> Submit(Resident host,string mode,CancellationToken token)
@@ -222,6 +257,7 @@ sealed partial class Resident
                 throw new Exception("control blocked behind synthesis");
         }
         if (blocked.GetAwaiter().GetResult().Error==null) throw new Exception("invalid setting accepted");
+        if (host.lastIssue?.kind!="engine-start") throw new Exception("missing engine-start diagnostic");
         Console.WriteLine("PASS isolated pipe controls during blocked selection, queued and active playback canceled");
     }
 
@@ -244,7 +280,7 @@ sealed partial class Resident
             var expected=cache.RenderWave(input);
             var errors=new List<string>();
             try { host.RenderHttp(settings,new("첫 장애"),false,default,prefs); throw new Exception("missing failure"); }
-            catch (IOException) { }
+            catch (WorkerUnavailable) { }
             if (starts!=2 || host.health.RetryAfter==0) throw new Exception("missing cooldown");
             try
             {

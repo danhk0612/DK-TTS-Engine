@@ -5,6 +5,28 @@ using System.Security.Cryptography;
 
 static class WaveDevice
 {
+    internal sealed class BusyException(bool preview,IOException cause) : IOException(
+        preview ? "상주 엔진 또는 다른 시험 재생이 끝난 뒤 다시 시도하세요."
+            : "시험 재생 중입니다. 재생이 끝난 뒤 다시 요청하세요.",cause);
+
+    // Sharing modes are enforced across processes and survive async thread changes.
+    // Keep the empty file in place. Only live handles represent reservations.
+    internal static IDisposable Reserve(bool preview,string? root=null)
+    {
+        root ??= Preferences.Root;
+        try
+        {
+            Directory.CreateDirectory(root);
+            return File.OpenHandle(Path.Combine(root,"playback.lock"),FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,preview ? FileShare.None : FileShare.ReadWrite);
+        }
+        catch (IOException e) when ((e.HResult & 0xffff)==32) { throw new BusyException(preview,e); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("재생 상태를 확인할 수 없습니다. 사용자 설정 폴더 권한을 확인하세요.",e);
+        }
+    }
+
     const string Winmm = "winmm.dll";
     const uint Mapper = uint.MaxValue;
     const int DataOffset = 44;
@@ -59,6 +81,16 @@ static class WaveDevice
     internal static string[] AllNames() => Devices().Select(d=>d.Name).ToArray();
     public static string[] Names() => AllNames().Distinct().ToArray();
 
+    internal static string OutputLabel(string device,string[] names)
+    {
+        if (device=="") return names.Length==0 ? "검색된 출력 장치 없음" : "Windows 기본 장치";
+        return names.Count(name=>name==device) switch {
+            0 => $"[미연결] {device}",
+            1 => device=="Windows 기본 장치" ? $"[장치] {device}" : device,
+            _ => $"[동명] {device}"
+        };
+    }
+
     static uint Resolve(string device)
     {
         if (waveOutGetNumDevs() == 0) throw new IOException("Windows 오디오 출력 장치가 없습니다.");
@@ -98,15 +130,108 @@ static class WaveDevice
         byte[] copy = (byte[])wave.Clone();
         if (volume == 100) return copy;
         var pcm = copy.AsSpan(DataOffset, length);
+        AdjustVolume(pcm,volume);
+        var tail = copy.AsSpan(DataOffset + length);
+        if (tail.Length == 40 && tail[..4].SequenceEqual("hash"u8))
+            SHA256.HashData(copy.AsSpan(0, copy.Length - 32), tail[8..]);
+        return copy;
+    }
+
+    static void AdjustVolume(Span<byte> pcm,int volume)
+    {
         for (int i = 0; i < pcm.Length; i += 2)
         {
             int sample = BinaryPrimitives.ReadInt16LittleEndian(pcm[i..]);
             BinaryPrimitives.WriteInt16LittleEndian(pcm[i..], (short)(sample * volume / 100));
         }
-        var tail = copy.AsSpan(DataOffset + length);
-        if (tail.Length == 40 && tail[..4].SequenceEqual("hash"u8))
-            SHA256.HashData(copy.AsSpan(0, copy.Length - 32), tail[8..]);
-        return copy;
+    }
+
+    public static IPcmOutput OpenStream(string device,int volume) => new StreamingOutput(device,volume);
+
+    // Write, drain and dispose are serialized by the playback loop. Keep one device
+    // open across chunks and bound queued audio to four 40 ms PCM16 buffers.
+    sealed class StreamingOutput : IPcmOutput
+    {
+        const int Rate=ElevenPcm.SampleRate, BlockSize=PcmPlayback.BlockSize, Capacity=4;
+        static readonly int HeaderSize=Marshal.SizeOf<Header>();
+        static readonly int FlagsOffset=Marshal.OffsetOf<Header>(nameof(Header.Flags)).ToInt32();
+        readonly Queue<IntPtr> pending=new(Capacity);
+        readonly byte[] scratch=new byte[BlockSize];
+        readonly int volume;
+        IntPtr handle;
+
+        public StreamingOutput(string device,int volume)
+        {
+            if (volume is < 0 or > 100) throw new ArgumentOutOfRangeException(nameof(volume));
+            this.volume=volume;
+            var format=new Format { Tag=1,Channels=1,Rate=Rate,BytesPerSecond=Rate*2,BlockAlign=2,Bits=16 };
+            Require(waveOutOpen(out handle,Resolve(device),ref format,IntPtr.Zero,UIntPtr.Zero,0));
+        }
+
+        async ValueTask ReleaseFirstAsync(CancellationToken token)
+        {
+            IntPtr header=pending.Peek();
+            long deadline=Environment.TickCount64+5000;
+            while ((Marshal.ReadInt32(header,FlagsOffset)&1)==0) // WHDR_DONE
+            {
+                token.ThrowIfCancellationRequested();
+                if (Environment.TickCount64>=deadline) throw new IOException("스트리밍 재생 시간 초과");
+                await Task.Delay(5,token).ConfigureAwait(false);
+            }
+            Require(waveOutUnprepareHeader(handle,header,(uint)HeaderSize));
+            Marshal.FreeHGlobal(pending.Dequeue());
+        }
+
+        public async ValueTask WriteAsync(ReadOnlyMemory<byte> pcm,CancellationToken token)
+        {
+            ObjectDisposedException.ThrowIf(handle==IntPtr.Zero,this);
+            if (pcm.Length%2!=0) throw new InvalidDataException("PCM16 샘플 길이 오류");
+            while (!pcm.IsEmpty)
+            {
+                token.ThrowIfCancellationRequested();
+                if (pending.Count==Capacity) await ReleaseFirstAsync(token).ConfigureAwait(false);
+                int length=Math.Min(pcm.Length,BlockSize);
+                pcm.Span[..length].CopyTo(scratch);
+                if (volume!=100) AdjustVolume(scratch.AsSpan(0,length),volume);
+                IntPtr header=Marshal.AllocHGlobal(HeaderSize+length);
+                try
+                {
+                    var data=header+HeaderSize;
+                    Marshal.Copy(scratch,0,data,length);
+                    Marshal.StructureToPtr(new Header { Data=data,Length=(uint)length },header,false);
+                    Require(waveOutPrepareHeader(handle,header,(uint)HeaderSize));
+                }
+                catch { Marshal.FreeHGlobal(header); throw; }
+                // Dispose must also unprepare this buffer if cancellation or write fails.
+                pending.Enqueue(header);
+                token.ThrowIfCancellationRequested();
+                Require(waveOutWrite(handle,header,(uint)HeaderSize));
+                pcm=pcm[length..];
+            }
+        }
+
+        public async ValueTask DrainAsync(CancellationToken token)
+        {
+            ObjectDisposedException.ThrowIf(handle==IntPtr.Zero,this);
+            while (pending.Count>0) await ReleaseFirstAsync(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+        }
+
+        public void Dispose()
+        {
+            if (handle==IntPtr.Zero) return;
+            uint error=pending.Count==0 ? 0 : waveOutReset(handle);
+            while (pending.TryDequeue(out var header))
+            {
+                uint release=waveOutUnprepareHeader(handle,header,(uint)HeaderSize);
+                // Never free a buffer that may still be owned by the driver.
+                if (release==0) Marshal.FreeHGlobal(header);
+                else if (error==0) error=release;
+            }
+            uint close=waveOutClose(handle);
+            handle=IntPtr.Zero;
+            Require(error!=0 ? error : close);
+        }
     }
 
     static void Require(uint code)

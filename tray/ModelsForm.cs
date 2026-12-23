@@ -6,14 +6,15 @@ internal sealed class ModelsForm : Form
     static readonly Color Muted=Color.FromArgb(77,96,116);
     readonly Button check=ActionButton("두 모델 업데이트 확인"), stop=ActionButton("중단"), close=ActionButton("닫기");
     readonly CheckBox consent=new() { AutoSize=true,Text="Supertonic 3의 OpenRAIL-M 사용 및 배포 조건에 동의합니다." };
-    readonly Label status=Hint("버튼을 누를 때만 외부 서버에 연결합니다.");
+    readonly Label status=Hint("가져오기에서 이전 DK TTS Engine 폴더를 선택하세요. 원본은 유지됩니다.");
     readonly ProgressBar progress=new() { Dock=DockStyle.Top,Height=10,AccessibleName="모델 작업 진행률" };
     readonly string termsPath=Path.Combine(AppContext.BaseDirectory,"model","OpenRAIL-M.txt");
-    readonly Dictionary<string,(Label Details,Button Install)> cards=new();
+    readonly Dictionary<string,(Label Details,Button Install,Button Import)> cards=new();
     ModelInfo[] models;
     CancellationTokenSource? operation;
     readonly HashSet<string> online=new();
     bool changed;
+    string previousFolder="";
 
     static Label Hint(string text) => new() { Text=text,AutoSize=true,UseMnemonic=false,
         MaximumSize=new Size(558,0),ForeColor=Muted,Margin=new Padding(4,3,4,4) };
@@ -100,7 +101,23 @@ internal sealed class ModelsForm : Form
             }
             catch (Exception) { Note("원본 페이지를 열지 못했습니다. 기본 브라우저 설정을 확인하세요.",true); }
         };
-        var actions=Row(install,source);
+        var import=ActionButton("가져오기");
+        import.Name=id+"Import";
+        import.AccessibleName=name+" 가져오기";
+        import.Click+=async (_,_)=>{
+            try
+            {
+                using var picker=new FolderBrowserDialog {
+                    Description="이전 DK TTS Engine 폴더 선택 (downloads가 있는 폴더)",
+                    UseDescriptionForTitle=true,ShowNewFolderButton=false,SelectedPath=previousFolder
+                };
+                if (picker.ShowDialog(this)!=DialogResult.OK) return;
+                previousFolder=picker.SelectedPath;
+                await Run(models.Single(m=>m.Id==id),previousFolder);
+            }
+            catch (Exception) { Note("이전 설치 폴더를 확인하세요.",true); }
+        };
+        var actions=Row(install,import,source);
         var card=new TableLayoutPanel { Dock=DockStyle.Top,AutoSize=true,ColumnCount=1,BackColor=Color.White,
             Padding=new Padding(10),Margin=new Padding(0,0,0,10) };
         card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -108,7 +125,7 @@ internal sealed class ModelsForm : Form
         card.Controls.Add(details);
         if (ppaso)
         {
-            card.Controls.Add(Hint("모델 외에 Python과 wheel 약 24.3 MB를 공급처에서 직접 받습니다.\nMicrosoft VC v14 x64 14.40.33810 이상이 필요합니다."));
+            card.Controls.Add(Hint("가져오기 시에도 Python과 wheel 약 24.3 MB를 공급처에서 받습니다.\nMicrosoft VC v14 x64 14.40.33810 이상이 필요합니다."));
             card.Controls.Add(Hint("응급 상황에서는 사람이 검토하고 단독 경보 수단으로 사용하지 마세요."));
         }
         else
@@ -123,7 +140,7 @@ internal sealed class ModelsForm : Form
             actions.Controls.Add(terms);
         }
         card.Controls.Add(actions);
-        cards.Add(id,(details,install));
+        cards.Add(id,(details,install,import));
         return card;
     }
 
@@ -152,7 +169,7 @@ internal sealed class ModelsForm : Form
     {
         foreach (var model in models)
         {
-            var (details,button)=cards[model.Id];
+            var (details,button,import)=cards[model.Id];
             string? installed=ModelStore.Installed(model.Id);
             bool same=installed==model.Revision;
             bool checkedOnline=online.Contains(model.Id);
@@ -162,9 +179,9 @@ internal sealed class ModelsForm : Form
             string available=needCheck ? "업데이트 확인 필요" :
                 $"{(checkedOnline ? "호환판" : "기본판")} {date}  ·  {model.Revision[..8]}";
             details.Text=$"현재 {current}    |    {available}    |    모델 {model.Bytes/1e6:N1} MB";
-            button.Text=installed==null ? "다운로드" : same ? "재설치" : "업데이트";
+            button.Text=ModelStore.CanResume(model) ? "이어받기" : installed==null ? "다운로드" : same ? "재설치" : "업데이트";
             button.AccessibleName=(model.Id=="ppaso" ? "Ppaso " : "Supertonic ")+button.Text;
-            button.Enabled=operation==null && !needCheck && (model.Id=="ppaso" || consent.Checked);
+            import.Enabled=button.Enabled=operation==null && !needCheck && (model.Id=="ppaso" || consent.Checked);
         }
     }
 
@@ -182,14 +199,14 @@ internal sealed class ModelsForm : Form
         operation.Cancel();
     }
 
-    async Task Run(ModelInfo? model)
+    async Task Run(ModelInfo? model,string? previous=null)
     {
         if (operation!=null || (model?.Id=="supertonic" && !consent.Checked)) return;
         using var pending=new CancellationTokenSource();
         operation=pending;
         check.Enabled=consent.Enabled=close.Enabled=false;
         stop.Enabled=true;
-        foreach (var card in cards.Values) card.Install.Enabled=false;
+        foreach (var card in cards.Values) card.Install.Enabled=card.Import.Enabled=false;
         progress.Style=ProgressBarStyle.Marquee;
         try
         {
@@ -219,7 +236,7 @@ internal sealed class ModelsForm : Form
                 else Note(count==0 ? "설치된 모델에 새 호환 버전이 없습니다." : $"업데이트 가능한 모델이 {count}개 있습니다.");
                 return;
             }
-            Note("다운로드를 준비하고 있습니다…");
+            Note(previous==null ? "다운로드를 준비하고 있습니다…" : "이전 모델 파일을 확인하고 있습니다…");
             var report=new Progress<(long Done,long Total)>(value=>{
                 if (IsDisposed || operation!=pending || pending.IsCancellationRequested || value.Total<=0) return;
                 int percent=(int)Math.Clamp(100d*value.Done/value.Total,0,100);
@@ -228,14 +245,20 @@ internal sealed class ModelsForm : Form
                 Note($"{value.Done/1e6:N1} / {value.Total/1e6:N1} MB  ·  {percent}%"+
                     (value.Done>=value.Total ? "  ·  파일 확인 중…" : ""));
             });
-            await ModelStore.InstallAsync(model,report,pending.Token);
+            var state=new Progress<string>(message=>{
+                if (!IsDisposed && operation==pending && !pending.IsCancellationRequested) Note(message);
+            });
+            await ModelStore.InstallAsync(model,report,state,pending.Token,previous);
             if (IsDisposed) return;
             changed=true;
-            Note("모델 설치가 완료됐습니다.");
+            Note(previous==null ? "모델 설치가 완료됐습니다." : "기존 모델을 가져왔습니다.");
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested)
         {
-            if (!IsDisposed) Note("작업을 중단했습니다.");
+            if (!IsDisposed) Note(model!=null && ModelStore.CanResume(model)
+                ? previous==null ? "작업을 중단했습니다. 이어받기로 계속할 수 있습니다."
+                    : "작업을 중단했습니다. 가져오기를 다시 선택하면 받은 파일을 재사용합니다."
+                : "작업을 중단했습니다.");
         }
         catch (Exception ex)
         {

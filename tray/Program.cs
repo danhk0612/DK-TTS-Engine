@@ -62,7 +62,7 @@ static class Controller
         if (options!=null)
         {
             start.ArgumentList.Add("--engine");
-            start.ArgumentList.Add(options.Engine);
+            start.ArgumentList.Add(options.EngineFor(mode));
             start.ArgumentList.Add("--threads");
             start.ArgumentList.Add(options.Threads.ToString());
             start.ArgumentList.Add("--speaker");
@@ -94,9 +94,44 @@ static class Controller
         else key.DeleteValue(name,false);
     }
 
-    // The CLI can change the active model and listener independently of settings.json.
+    // The CLI can change the active model and listener independently of saved preferences.
     sealed record Live(string? engine,int? threads,int? speaker,int? httpPort,
-        string? httpEngine,int? httpThreads,int? httpSpeaker);
+        string? httpEngine,int? httpThreads,int? httpSpeaker,string? version,string? edition);
+
+    static Live? CheckStatus(string status)
+    {
+        var live = status=="" ? null : JsonSerializer.Deserialize<Live>(status)
+            ?? throw new InvalidDataException("상주 엔진 상태를 읽지 못했습니다.");
+        if (live!=null) ProductBuild.CheckResident(live.version,live.edition);
+        return live;
+    }
+
+    static (Preferences Model,Preferences? Listener) LiveOptions(Preferences previous,Live? live)
+    {
+        var model=previous with {
+            Engine=live?.engine ?? previous.Engine, Threads=live?.threads ?? previous.Threads,
+            Speaker=live?.speaker ?? previous.Speaker
+        };
+        var listener=live?.httpPort is int port ? model with {
+            Port=port, CloudOnly=live.httpEngine==Preferences.CloudEngine,
+            Engine=live.httpEngine is null or Preferences.CloudEngine ? model.Engine : live.httpEngine,
+            Threads=live.httpThreads ?? model.Threads,
+            Speaker=live.httpSpeaker ?? model.Speaker
+        } : null;
+        return (model,listener);
+    }
+
+    internal static Task<string> Restart(Preferences saved) =>
+        RestartCore(saved,(mode,prefs)=>Run(mode,prefs==null,prefs));
+
+    internal static async Task<string> RestartCore(Preferences saved,Func<string,Preferences?,Task<string>> execute)
+    {
+        var live=CheckStatus(await execute("status",null));
+        var (_,listener)=LiveOptions(saved,live);
+        if (live!=null) await execute("stop",null);
+        if (listener!=null) return await execute("http",listener);
+        return saved.CloudOnly ? "" : await execute("start",saved);
+    }
 
     public static Task<string> Save(Preferences previous, Preferences next,bool startWeb=false,bool automatic=false) =>
         SaveCore(previous,next,Preferences.Root,(mode,prefs)=>Run(mode,prefs==null,prefs),SetLogin,startWeb,automatic);
@@ -110,26 +145,40 @@ static class Controller
         if (Preferences.Load(root)!=previous)
             throw new IOException("다른 세션에서 설정이 변경됐습니다. 트레이 앱을 다시 열어 주세요.");
         var status = await execute("status",null);
-        var live = status=="" ? null : JsonSerializer.Deserialize<Live>(status)
-            ?? throw new InvalidDataException("상주 엔진 상태를 읽지 못했습니다.");
-        var model=previous with {
-            Engine=live?.engine ?? previous.Engine, Threads=live?.threads ?? previous.Threads,
-            Speaker=live?.speaker ?? previous.Speaker
-        };
-        var listener=live?.httpPort is int port ? model with {
-            Port=port, Engine=live.httpEngine ?? model.Engine, Threads=live.httpThreads ?? model.Threads,
-            Speaker=live.httpSpeaker ?? model.Speaker
-        } : null;
-        bool resetWeb=listener!=null && !automatic && listener.Port!=next.Port;
+        var live=CheckStatus(status);
+        if (!startWeb && !automatic && next.OnlyServicesChanged(previous))
+        {
+            // A service-only save must also move an existing startup entry to this installation.
+            next.Save(root,previous);
+            try { if (next.RunAtLogin) login(true); }
+            catch (Exception original)
+            {
+                try { previous.Save(root,next); }
+                catch (Exception restore)
+                { throw new IOException("자동 시작 경로 변경 및 이전 설정 복구 실패",new AggregateException(original,restore)); }
+                throw;
+            }
+            return "";
+        }
+        var (model,listener)=LiveOptions(previous,live);
+        bool resetWeb=listener!=null && !automatic && (listener.Port!=next.Port || previous.Https!=next.Https);
         bool useWeb=listener!=null || startWeb;
         if (resetWeb) await execute("http-stop",null);
         bool committed=false, opened=false;
         try
         {
-            var target=automatic && listener!=null ? next with { Port=listener.Port } : next;
-            var state=await execute(useWeb ? "http" : "start",target);
+            var target=automatic && listener!=null ? next with { Port=listener.Port,CloudOnly=listener.CloudOnly } : next;
+            // The resident reads the endpoint from the settings file when binding.
+            if (useWeb && previous.Https!=next.Https)
+            {
+                next.Save(root,previous);
+                committed=true;
+            }
+            // Saving cloud settings with the server off must not load a local voice or start HTTP.
+            var state=useWeb ? await execute("http",target) :
+                target.CloudOnly ? status : await execute("start",target);
             opened=useWeb && (listener==null || resetWeb);
-            next.Save(root,previous);
+            if (!committed) next.Save(root,previous);
             committed=true;
             // An explicit save also moves an existing startup entry to this installation.
             if (!automatic && (next.RunAtLogin || previous.RunAtLogin)) login(next.RunAtLogin);
@@ -148,13 +197,18 @@ static class Controller
                 try { await execute(mode,options); return true; }
                 catch (Exception e) { errors.Add(e.Message); return false; }
             }
-            if (live==null) await Restore("stop",null);
-            else
+            if (live==null)
+            {
+                if (useWeb || !next.CloudOnly) await Restore("stop",null);
+            }
+            else if (useWeb || !next.CloudOnly)
             {
                 if (opened) await Restore("http-stop",null);
                 // A failed port rebind must not prevent recovery of the selected voice.
-                if (listener==null || !await Restore("http",listener) ||
-                    listener.Engine!=model.Engine || listener.Threads!=model.Threads || listener.Speaker!=model.Speaker)
+                bool restored=listener!=null && await Restore("http",listener);
+                if (live.engine!=null && (!restored || listener!.Engine!=model.Engine ||
+                    listener.Threads!=model.Threads || listener.Speaker!=model.Speaker ||
+                    (listener.CloudOnly && !next.CloudOnly)))
                     await Restore("start",model);
             }
             if (errors.Count!=0)

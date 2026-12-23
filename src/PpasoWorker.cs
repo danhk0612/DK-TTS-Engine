@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text.Json;
 
+sealed class WorkerUnavailable(string message,Exception? cause=null) : IOException(message,cause);
+
 sealed class WorkerHealth
 {
     public int Failures, Recoveries;
@@ -38,7 +40,7 @@ sealed class PpasoWorker(Func<Process> launch, WorkerHealth health, int loadMs=1
     {
         token.ThrowIfCancellationRequested();
         if (Environment.TickCount64 < health.RetryAfter)
-            throw new IOException("Ppaso 연속 장애로 잠시 후 재시도하세요.");
+            throw new WorkerUnavailable("Ppaso 연속 장애로 잠시 후 재시도하세요.");
         bool recovering = health.RetryAfter!=0;
         for (int attempt=0; ; attempt++)
         {
@@ -80,7 +82,7 @@ sealed class PpasoWorker(Func<Process> launch, WorkerHealth health, int loadMs=1
                 if (attempt!=0)
                 {
                     health.RetryAfter=Environment.TickCount64+10000;
-                    throw new IOException("Ppaso 응답 실패. 10초 후 다시 시도하세요.",ex);
+                    throw new WorkerUnavailable("Ppaso 응답 실패. 10초 후 다시 시도하세요.",ex);
                 }
                 recovering=true;
             }

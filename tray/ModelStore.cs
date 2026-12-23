@@ -1,20 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-
-internal sealed record ModelFile(string Name,long Size,string Hash);
-internal sealed record ModelInfo(string Id,string Revision,int Version,ModelFile[] Files,Dictionary<string,string> Fixed)
-{
-    [JsonIgnore] public string Repository => Id switch {
-        "ppaso"=>"akamotaco/ppaso-tts-v1",
-        "supertonic"=>"csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
-        _=>throw new InvalidDataException("지원하지 않는 모델입니다.")
-    };
-    [JsonIgnore] public string Source=>"https://huggingface.co/"+Repository;
-    [JsonIgnore] public long Bytes=>Files.Sum(f=>f.Size);
-}
 
 internal static class ModelStore
 {
@@ -28,30 +15,12 @@ internal static class ModelStore
     public static ModelInfo[] Bundled()
     {
         var list=JsonSerializer.Deserialize<ModelInfo[]>(File.ReadAllBytes(Path.Combine(App,"models.json")));
-        if (list==null || !list.Select(m=>m.Id).SequenceEqual(new[]{"ppaso","supertonic"}))
+        if (list==null || list.Any(m=>m is null || !m.Valid()) || !list.Select(m=>m.Id).SequenceEqual(new[]{"ppaso","supertonic"}))
             throw new InvalidDataException("모델 목록을 확인하세요.");
-        foreach (var m in list)
-        {
-            string pattern=m.Id=="ppaso" ? @"^onnx/(acoustic|text_encoder|variance|vocoder)\.onnx(\.data)?\z"
-                : @"^((duration_predictor|text_encoder|vector_estimator|vocoder)\.int8\.onnx|tts\.json|voice\.bin|unicode_indexer\.bin)\z";
-            Require(Regex.IsMatch(m.Revision,@"^[a-f0-9]{40}\z") &&
-                m.Files.Select(f=>f.Name).Distinct().Count()==(m.Id=="ppaso"?8:7) &&
-                m.Files.All(f=>Regex.IsMatch(f.Name,pattern) && f.Size>0 && Regex.IsMatch(f.Hash,@"^[A-F0-9]{64}\z")),
-                "모델 파일 목록 오류");
-        }
         return list;
     }
 
-    static ModelInfo? Current(string id)
-    {
-        if (Preferences.ActiveFolder(id) is not string path) return null;
-        try
-        {
-            var data=JsonSerializer.Deserialize<ModelInfo>(File.ReadAllBytes(Path.Combine(path,"installed.json")));
-            return data?.Id==id ? data : null;
-        }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return null; }
-    }
+    static ModelInfo? Current(string id)=>Preferences.InstalledModel(id,Preferences.ModelRoot(id))?.Info;
     public static string? Installed(string id)=>Current(id)?.Revision;
 
     internal static ModelInfo Resolve(ModelInfo basis,ModelInfo? current,JsonElement meta)
@@ -126,10 +95,118 @@ internal static class ModelStore
         }
     }
 
-    public static Task InstallAsync(ModelInfo model,IProgress<(long Done,long Total)> progress,CancellationToken token)
-        => Task.Run(()=>InstallCore(model,progress,token),token);
+    static async Task CopyVerified(Stream input,string path,string hash,long size,Action<int> advance,CancellationToken ct)
+    {
+        await using var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,81920,true);
+        using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer=new byte[81920];
+        long length=0;
+        while (true)
+        {
+            int n=await input.ReadAsync(buffer,ct);
+            if (n==0) break;
+            length+=n;
+            Require(length<=size,"모델 또는 설치 파일 크기 초과");
+            digest.AppendData(buffer,0,n);
+            await output.WriteAsync(buffer.AsMemory(0,n),ct);
+            advance(n);
+        }
+        Require(length==size && Convert.ToHexString(digest.GetHashAndReset())==hash,
+            "파일 검증 실패 · "+Path.GetFileName(path));
+    }
 
-    static async Task InstallCore(ModelInfo model,IProgress<(long Done,long Total)> progress,CancellationToken token)
+    // Only read pinned model data. Never load the previous installation's code or trust its hashes.
+    static async Task ImportFiles(string previous,ModelInfo model,string target,Action<int> advance,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string app=Path.TrimEndingDirectorySeparator(Path.GetFullPath(previous));
+        Require(!app.Equals(Path.TrimEndingDirectorySeparator(App),StringComparison.OrdinalIgnoreCase),
+            "현재 폴더 대신 이전 DK TTS Engine 폴더를 선택하세요.");
+        Require(!app.StartsWith(@"\\",StringComparison.Ordinal) &&
+            new DriveInfo(Path.GetPathRoot(app)!).DriveType!=DriveType.Network && model.Valid(),"로컬 설치 폴더와 모델 정보를 확인하세요.");
+        static void Check(string path)
+        {
+            Require(!File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint),"링크된 폴더나 파일은 가져올 수 없습니다.");
+        }
+        string root=Path.Combine(app,"downloads",model.Id);
+        try
+        {
+            for (var dir=new DirectoryInfo(root);dir!=null;dir=dir.Parent) Check(dir.FullName);
+            string pointer=Path.Combine(root,"active");
+            Check(pointer);
+            Require(new FileInfo(pointer).Length<=128,"기존 모델의 활성 버전 정보를 확인하세요.");
+            string value=await File.ReadAllTextAsync(pointer,token);
+            Require(Guid.TryParseExact(value,"N",out var id),"기존 모델의 활성 버전 정보를 확인하세요.");
+            string folder=Path.Combine(root,id.ToString("N"));
+            Check(folder);
+            foreach (string part in model.Id=="ppaso" ? new[]{"ppaso","local","model","onnx"} : new[]{"model"})
+            {
+                folder=Path.Combine(folder,part);
+                Check(folder);
+            }
+            Directory.CreateDirectory(target);
+            foreach (var f in model.Files)
+            {
+                token.ThrowIfCancellationRequested();
+                string name=Path.GetFileName(f.Name),source=Path.Combine(folder,name);
+                Check(source);
+                await using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,81920,true);
+                Require(input.Length==f.Size,"모델 크기가 다릅니다. 업데이트 확인 후 다시 시도하세요.");
+                await CopyVerified(input,Path.Combine(target,name),f.Hash,f.Size,advance,token);
+            }
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new InvalidDataException("선택한 모델을 찾지 못했습니다. 이전 프로그램의 downloads가 있는 폴더를 선택하세요.");
+        }
+    }
+
+    public static bool CanResume(ModelInfo model)
+    {
+        string root=Preferences.ModelRoot(model.Id);
+        return model.Files.Any(f=>ModelDownload.HasData(root,f.Hash)) ||
+            model.Id=="ppaso" && PpasoRuntime.HasPending(root);
+    }
+
+    public static Task InstallAsync(ModelInfo model,IProgress<(long Done,long Total)> progress,IProgress<string> state,
+        CancellationToken token,string? previous=null)
+        => Task.Run(()=>InstallCore(model,progress,state,token,previous),token);
+
+    // Called under install.lock. Only our marked, unfinished slots are disposable.
+    static void RecoverInterrupted(string root)
+    {
+        string pointer=Path.Combine(root,"active");
+        string? active=null;
+        if (Path.Exists(pointer))
+        {
+            var file=new FileInfo(pointer);
+            if (file.Attributes.HasFlag(FileAttributes.ReparsePoint) || file.Length>128 ||
+                !Guid.TryParseExact(File.ReadAllText(pointer),"N",out var id)) return;
+            active=id.ToString("N");
+        }
+        foreach (var stage in new DirectoryInfo(root).EnumerateDirectories())
+        {
+            try
+            {
+                if (!Guid.TryParseExact(stage.Name,"N",out _) ||
+                    stage.Name.Equals(active,StringComparison.OrdinalIgnoreCase) ||
+                    stage.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                string path=stage.FullName;
+                var marker=new FileInfo(Path.Combine(path,".dk-installing"));
+                if (!marker.Exists || marker.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                    marker.Length!=32 || File.ReadAllText(marker.FullName)!=stage.Name ||
+                    Path.Exists(Path.Combine(path,"installed.json"))) continue;
+                stage.Delete(true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // A locked old download must not block installation into a new slot.
+            }
+        }
+    }
+
+    static async Task InstallCore(ModelInfo model,IProgress<(long Done,long Total)> progress,IProgress<string> state,
+        CancellationToken token,string? previous)
     {
         string root=Preferences.ModelRoot(model.Id);
         Directory.CreateDirectory(root);
@@ -137,46 +214,41 @@ internal static class ModelStore
             Require(!File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint),"모델 폴더에 링크를 사용할 수 없습니다.");
         using var gate=new FileStream(Path.Combine(root,"install.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         Require((Current(model.Id)?.Version??0)<=model.Version,"최신 버전을 다시 확인하세요.");
+        RecoverInterrupted(root);
         bool ppaso=model.Id=="ppaso";
         long done=0,total=model.Bytes+(ppaso ? 24_295_328 : 0);
+        void Advance(int n) { done+=n; progress.Report((done,total)); }
+        var downloads=new ModelDownload(Client,root,state);
         async Task Download(string url,string path,string hash,long size)
         {
-            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromMinutes(10));
-            var ct=timeout.Token;
-            using var response=await Client.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,ct);
-            response.EnsureSuccessStatusCode();
-            await using var input=await response.Content.ReadAsStreamAsync(ct);
-            await using var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,81920,true);
-            using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            byte[] buffer=new byte[81920];
-            long length=0;
-            while (true)
-            {
-                int n=await input.ReadAsync(buffer,ct);
-                if (n==0) break;
-                length+=n;
-                Require(length<=size,"다운로드 크기 초과");
-                digest.AppendData(buffer,0,n);
-                await output.WriteAsync(buffer.AsMemory(0,n),ct);
-                done+=n;
+            long start=done;
+            await downloads.Fetch(url,path,hash,size,received=>{
+                done=start+received;
                 progress.Report((done,total));
-            }
-            Require(length==size && Convert.ToHexString(digest.GetHashAndReset())==hash,
-                "파일 검증 실패 · "+Path.GetFileName(path));
+            },token);
         }
 
         string slot=Guid.NewGuid().ToString("N"),stage=Path.Combine(root,slot);
-        string temp=stage+".tmp", active=Path.Combine(root,"active");
+        string marker=Path.Combine(stage,".dk-installing");
+        string temp=Path.Combine(stage,"active.tmp"), active=Path.Combine(root,"active");
         Directory.CreateDirectory(stage);
         bool committed=false;
         try
         {
+            File.WriteAllText(marker,slot);
+            string imported=Path.Combine(stage,"verified");
+            if (previous!=null) await ImportFiles(previous,model,imported,Advance,token);
             if (ppaso) await PpasoRuntime.PrepareAsync(App,stage,Download,token);
             string folder=Path.Combine(stage,ppaso ? @"ppaso\local\model" : "model");
             Directory.CreateDirectory(folder);
             foreach (var f in model.Files)
-                await Download($"{model.Source}/resolve/{model.Revision}/{f.Name}",Path.Combine(folder,f.Name),f.Hash,f.Size);
+            {
+                token.ThrowIfCancellationRequested();
+                string path=Path.Combine(folder,f.Name);
+                if (previous==null) await Download($"{model.Source}/resolve/{model.Revision}/{f.Name}",path,f.Hash,f.Size);
+                else File.Move(Path.Combine(imported,Path.GetFileName(f.Name)),path);
+            }
+            if (previous!=null) Directory.Delete(imported);
             if (ppaso)
                 File.AppendAllLines(Path.Combine(stage,"ppaso","model.sha256"),model.Files.Select(f=>$"{f.Hash}  {f.Name}"));
             await ProbeAsync(model.Id,slot,token);
@@ -185,6 +257,9 @@ internal static class ModelStore
             token.ThrowIfCancellationRequested();
             File.Move(temp,active,true);
             committed=true;
+            try { File.Delete(marker); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            downloads.Complete(model.Files.Select(f=>f.Hash));
         }
         finally
         {

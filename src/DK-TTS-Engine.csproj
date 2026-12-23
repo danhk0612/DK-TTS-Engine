@@ -10,6 +10,7 @@
     <RepositoryUrl>https://github.com/danhk0612/DK-TTS-Engine</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../tray/ElevenSpeech.cs" Link="ElevenSpeech.cs" />
     <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.4" />
     <PackageReference Include="System.Speech" Version="10.0.16" />
   </ItemGroup>

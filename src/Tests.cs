@@ -17,7 +17,7 @@ static class Tests
             CheckBodyTimeout(port,temp.FullName).GetAwaiter().GetResult();
             byte[] expected=new Audio(22050,[1,0]).ToWave();
             int calls=0;
-            using var http=new HttpTts(port,new("ppaso",2,0),temp.FullName,(_,input,_,_,_)=>{
+            using var http=new HttpTts(port,new("ppaso",2,0),temp.FullName,(_,input,_,_,_,_)=>{
                 Interlocked.Increment(ref calls);
                 if (input.Text=="fail") throw new IOException("test");
                 if (input.Text=="default" && input.Speed!=1.1f || input.Text=="override" && input.Speed!=0.9f)
@@ -49,6 +49,14 @@ static class Tests
     static void CheckDeviceNames()
     {
         (uint Id,string Name)[] devices=[(2,"USB"),(7,"USB"),(4,"HDMI")];
+        string[] names=devices.Select(d=>d.Name).ToArray();
+        if (WaveDevice.OutputLabel("",[])!="검색된 출력 장치 없음" ||
+            WaveDevice.OutputLabel("",names)!="Windows 기본 장치" ||
+            WaveDevice.OutputLabel("USB",names)!="[동명] USB" ||
+            WaveDevice.OutputLabel("HDMI",[])!="[미연결] HDMI" ||
+            WaveDevice.OutputLabel("HDMI",names)!="HDMI" ||
+            WaveDevice.OutputLabel("Windows 기본 장치",["Windows 기본 장치"])!="[장치] Windows 기본 장치")
+            throw new Exception("출력 장치 표시 오류");
         if (WaveDevice.Match("",devices)!=uint.MaxValue || WaveDevice.Match("HDMI",devices)!=4 ||
             WaveDevice.Match("USB",devices.Skip(1))!=7)
             throw new Exception("출력 장치 매칭 실패");
@@ -121,9 +129,9 @@ static class Tests
         active.GetAwaiter().GetResult();
         try { Task.WaitAll(tasks); throw new Exception("모의 장치 장애 누락"); }
         catch (AggregateException e) when (e.InnerExceptions.Count==1 && e.InnerException is IOException && tasks[20].IsFaulted) { }
-        playback.CheckAvailable(new());
+        using var reservation=playback.CheckAvailable(new());
         var last = Wave(101);
-        playback.Enqueue(last).GetAwaiter().GetResult();
+        reservation.Enqueue(last).GetAwaiter().GetResult();
         if (!observed.SequenceEqual(pending.Prepend(first).Append(last)) ||
             playback.Played!=33 || playback.Queued!=0)
             throw new Exception("대기열 순서 또는 장애 복구 오류");
@@ -237,7 +245,7 @@ static class Tests
         // Raw loopback clients keep a body unfinished without a client-side timeout.
         var wave=new Audio(22050,[1,0]).ToWave();
         int calls=0;
-        using var server=new HttpTts(port,new Settings("ppaso",2,0),root,(_,_,_,_,_)=>{
+        using var server=new HttpTts(port,new Settings("ppaso",2,0),root,(_,_,_,_,_,_)=>{
             Interlocked.Increment(ref calls);
             return wave;
         });
@@ -307,7 +315,7 @@ static class Tests
             release.Reset();
             order.Clear();
             var tasks=new List<Task>();
-            using (var server=new HttpTts(port,new Settings("ppaso",2,0),root,(model,input,play,token,prefs)=>{
+            using (var server=new HttpTts(port,new Settings("ppaso",2,0),root,(model,input,play,token,prefs,_)=>{
                 bool changed=int.Parse(input.Text)>=4;
                 if (model!=(changed ? new Settings("windows",1,3) : new Settings("ppaso",2,0)) ||
                     input.Speaker!=model.Speaker)

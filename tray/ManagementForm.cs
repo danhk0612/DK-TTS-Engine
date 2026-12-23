@@ -14,6 +14,10 @@ internal sealed class ManagementForm : Form
     readonly TextBox words = new() { Multiline=true,ScrollBars=ScrollBars.Both,Dock=DockStyle.Fill,MinimumSize=new Size(0,76),
         AccessibleName="발음 사전",WordWrap=false };
     readonly Button play = ActionButton("시험 재생"), export = ActionButton("WAV 저장");
+    readonly TabControl tabs=new() { Dock=DockStyle.Fill,Alignment=TabAlignment.Left,Multiline=true,
+        SizeMode=TabSizeMode.Fixed,DrawMode=TabDrawMode.OwnerDrawFixed,ItemSize=new Size(33,130) };
+    readonly TabPage preview;
+    public void SelectPreview() => tabs.SelectedTab=preview;
     public Preferences Result { get; private set; }
 
     static Button ActionButton(string text) => new() { Text=text,AutoSize=true,Padding=new Padding(8,3,8,3) };
@@ -31,7 +35,7 @@ internal sealed class ManagementForm : Form
     public ManagementForm(Preferences saved,bool hasDraft)
     {
         Result=saved;
-        Text="DK TTS Engine · 관리";
+        Text="DK TTS Engine · 통합 설정";
         StartPosition=FormStartPosition.CenterParent;
         ShowInTaskbar=false;
         ShowIcon=false;
@@ -40,10 +44,19 @@ internal sealed class ManagementForm : Form
         Font=new Font("Malgun Gothic",10);
         ForeColor=Color.FromArgb(25,42,62);
         BackColor=Color.FromArgb(242,246,249);
-        ClientSize=new Size(550,460);
-        MinimumSize=new Size(495,410);
+        ClientSize=new Size(750,570);
+        MinimumSize=new Size(690,525);
         Padding=new Padding(12);
-        var tabs=new TabControl { Dock=DockStyle.Fill };
+        tabs.DrawItem+=(_,e)=>{
+            if (e.Index<0 || e.Index>=tabs.TabCount) return;
+            bool selected=tabs.SelectedIndex==e.Index;
+            using var brush=new SolidBrush(selected ? Color.FromArgb(0,106,102) : BackColor);
+            e.Graphics.FillRectangle(brush,e.Bounds);
+            TextRenderer.DrawText(e.Graphics,tabs.TabPages[e.Index].Text,Font,e.Bounds,
+                selected ? Color.White : ForeColor,TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            if (selected && tabs.Focused) e.DrawFocusRectangle();
+        };
         var ok=ActionButton("확인");
         var cancel=ActionButton("취소");
         cancel.DialogResult=DialogResult.Cancel;
@@ -54,7 +67,7 @@ internal sealed class ManagementForm : Form
         Controls.Add(tabs);
         Controls.Add(footer);
         Controls.Add(new Label { Dock=DockStyle.Bottom,Height=34,TextAlign=ContentAlignment.MiddleCenter,
-            Text="변경 사항은 설정 창에서 ‘저장 및 적용’을 눌러야 반영됩니다." });
+            Text="일반 설정은 메인 창에서 ‘저장 및 적용’하세요. API 키와 모델 변경은 즉시 반영됩니다." });
         // Keep both bottom rows outside the tab area.
         tabs.BringToFront();
 
@@ -73,6 +86,43 @@ internal sealed class ManagementForm : Form
             return page;
         }
 
+        var login=new CheckBox { Text="로그인할 때 자동 시작",AutoSize=true,Checked=saved.RunAtLogin };
+        var general=Page("일반",-1,Hint($"DK TTS Engine  ·  v{ProductBuild.Version}"),login,
+            Hint($"선택한 엔진   {EngineSpec.For(saved.Engine).Label}   ·   속도 {saved.Speed:0.00}배"),
+            Hint("엔진, 화자, 속도와 출력 장치는 메인 창에서 변경하세요."));
+        if (Preferences.Edition=="Download")
+        {
+            var models=ActionButton("모델 관리");
+            models.Click+=(_,_)=>{
+                try
+                {
+                    using var dialog=new ModelsForm();
+                    dialog.ShowDialog(this);
+                }
+                catch (Exception error) { Warn(error.Message); }
+            };
+            var layout=(TableLayoutPanel)general.Controls[0];
+            layout.RowCount++;
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.Controls.Add(models,0,layout.RowCount-1);
+        }
+        var services=new ServiceConnections(saved);
+        var connectionPage=Page("서비스 연결",0,services);
+        var cloudOnly=new CheckBox { Text="클라우드 전용 서버 · 로컬 음성 없이 시작",AutoSize=true,Checked=saved.CloudOnly };
+        var web=new CheckBox { Text="앱 실행 시 서버 자동 시작",AutoSize=true,Checked=saved.HttpEnabled };
+        var port=new NumericUpDown { AccessibleName="서버 포트",Minimum=1024,Maximum=65535,Value=saved.Port,Width=110 };
+        var url=new TextBox { ReadOnly=true,AccessibleName="설정한 서버 주소",Width=300 };
+        var https=new HttpsPanel(saved.Https,()=>(int)port.Value);
+        void UpdateUrl()
+        {
+            try { url.Text=https.Value.Url((int)port.Value); }
+            catch (InvalidDataException) { url.Text="HTTPS 탭에서 주소와 인증서를 선택하세요."; }
+        }
+        port.ValueChanged+=(_,_)=>{ https.PortChanged(); UpdateUrl(); };
+        UpdateUrl();
+        var access=new CloudAccessPanel(saved.Eleven,()=>services.Options);
+        var server=Page("서버",-1,web,Row(Hint("포트"),port,url),
+            cloudOnly,Hint("기본 수신은 이 PC 전용입니다. 클라우드 전용 모드에서는 engine이 elevenlabs 또는 openai인 요청만 받습니다."),access);
         var stop=ActionButton("재생 중지");
         play.Click+=async (_,_)=>await Preview(null);
         export.Click+=async (_,_)=>{
@@ -94,10 +144,30 @@ internal sealed class ManagementForm : Form
         }
         sentence.TextChanged+=(_,_)=>CheckSentence();
         CheckSentence();
-        Page("시험 재생",1,Hint(hasDraft
+        void Connect(CloudService service)
+        {
+            tabs.SelectedTab=connectionPage;
+            services.ShowProvider(service);
+        }
+        var openAi=new OpenAiPanel(saved.OpenAi,saved.Device,saved.Volume,
+            ()=>Connect(CloudService.OpenAI),()=>services.Pending(CloudService.OpenAI));
+        var openAiTab=Page("OpenAI",0,openAi);
+        services.OpenAiSettings+=()=>tabs.SelectedTab=openAiTab;
+        var allowed=new HttpVoicePanel(saved,()=>services.Options,()=>openAi.Value);
+        Page("호출 음성",0,allowed);
+        Page("사용량",0,new UsagePanel(()=>services.Options,()=>openAi.Value,
+            ()=>Connect(CloudService.ElevenLabs),()=>tabs.SelectedTab=openAiTab));
+        var tlsTab=Page("HTTPS",0,https);
+        var localAccess=new LocalAccessPanel(saved);
+        var localApi=Page("로컬 API",-1,localAccess);
+        var ipPanel=new IpAccessPanel(saved.IpRules,saved.HttpPerMinute);
+        var ipPage=Page("IP 관리",0,ipPanel);
+        var localPreview=Page("시험 재생",1,Hint(saved.CloudOnly
+            ? "로컬 음성 시험입니다. 클라우드 시험은 서비스 연결 또는 OpenAI 탭에서 진행하세요." : hasDraft
             ? "미저장 변경은 반영되지 않습니다. 설정 창에서 먼저 저장하세요."
             : "저장된 설정으로 재생하거나 WAV로 저장합니다."),
-            sentence,count,Row(play,stop,export),previewState);
+            sentence,count,Row(play,stop,export,RewriteDialog.For(sentence)),previewState);
+        preview=saved.CloudOnly ? connectionPage : localPreview;
 
         var cleanup=new CheckBox { Text="캐시와 임시 출력 파일 자동 정리",AutoSize=true,Checked=saved.AutoCleanup };
         NumericUpDown Number(string name,int value,int max) => new() { AccessibleName=name,Width=115,
@@ -134,7 +204,8 @@ internal sealed class ManagementForm : Form
             catch (Exception e) { Warn(e.Message); }
             finally { if (!IsDisposed) empty.Enabled=true; }
         };
-        var cache=Page("캐시",-1,cacheState,Row(open,refreshCache,empty),cleanup,
+        var enabled=new CheckBox { Text="전체 문장 캐시 사용",AutoSize=true,Checked=saved.CacheEnabled };
+        var cache=Page("캐시",-1,enabled,cacheState,Row(open,refreshCache,empty),cleanup,
             Row(limit,Hint("MiB까지 캐시 유지")),Row(days,Hint("일 동안 사용하지 않은 캐시 정리")),
             Row(hours,Hint("시간이 지난 임시 출력 정리")),Hint("엔진에서 관리하는 파일만 자동 정리합니다."));
 
@@ -226,15 +297,46 @@ internal sealed class ManagementForm : Form
         example.TextChanged+=(_,_)=>ShowReading();
         UpdateDraft();
         ok.Click+=(_,_)=>{
+            foreach (var provider in new[]{CloudService.ElevenLabs,CloudService.OpenAI})
+            {
+                if (!services.Pending(provider)) continue;
+                Connect(provider);
+                return;
+            }
             if (!CheckWords(true)) return;
             try
             {
-                Result=(saved with { AutoCleanup=cleanup.Checked,CacheLimitMiB=(int)limit.Value,
+                if (access.NewPermissionIssue() is string issue)
+                {
+                    tabs.SelectedTab=server;
+                    Warn(issue);
+                    return;
+                }
+                if (localAccess.NewPermissionIssue() is string localIssue)
+                {
+                    tabs.SelectedTab=localApi;
+                    Warn(localIssue);
+                    return;
+                }
+                if (openAi.NewPermissionIssue() is string aiIssue)
+                {
+                    tabs.SelectedTab=openAiTab;
+                    Warn(aiIssue);
+                    return;
+                }
+                HttpsOptions endpoint;
+                try { endpoint=https.Value; }
+                catch (InvalidDataException e) { tabs.SelectedTab=tlsTab; Warn(e.Message); return; }
+                string rules;
+                try { rules=ipPanel.Value; }
+                catch (InvalidDataException e) { tabs.SelectedTab=ipPage; Warn(e.Message); return; }
+                Result=(localAccess.Apply() with { OpenAi=openAi.Value with { HttpPairs=allowed.OpenAiPairs },Https=endpoint,IpRules=rules,HttpPerMinute=ipPanel.PerMinute,CloudOnly=cloudOnly.Checked,Eleven=access.Apply() with { HttpPairs=allowed.ElevenPairs },RunAtLogin=login.Checked,HttpEnabled=web.Checked,Port=(int)port.Value,
+                    CacheEnabled=enabled.Checked,AutoCleanup=cleanup.Checked,CacheLimitMiB=(int)limit.Value,
                     CacheDays=(int)days.Value,OutputHours=(int)hours.Value,
                     Pronunciations=words.Text.ReplaceLineEndings("\n") }).Validate();
                 DialogResult=DialogResult.OK;
             }
-            catch (Exception e) { tabs.SelectedTab=dictionary; Warn(e.Message); }
+            catch (Exception e) { tabs.SelectedTab=connectionPage; Warn(e.Message); }
         };
 
         var refresh=ActionButton("새로 고침");
@@ -258,7 +360,9 @@ internal sealed class ManagementForm : Form
         refresh.EnabledChanged+=(_,_)=>saveReport.Enabled=refresh.Enabled;
         var status=Page("진단",0,diagnostic,Row(refresh,saveReport,clear));
         tabs.SelectedIndexChanged+=async (_,_)=>{
-            if (tabs.SelectedTab==cache) await RefreshCache(refreshCache);
+            if (tabs.SelectedTab==server) { UpdateUrl(); access.RefreshStatus(); }
+            else if (tabs.SelectedTab==localApi) localAccess.RefreshStatus();
+            else if (tabs.SelectedTab==cache) await RefreshCache(refreshCache);
             else if (tabs.SelectedTab==status) await RefreshStatus(refresh);
         };
     }
@@ -387,57 +491,136 @@ internal sealed class ManagementForm : Form
             value.ValueKind==JsonValueKind.Number && value.TryGetDecimal(out var n) ? n.ToString() : "—";
         string? Code(JsonElement item,string key) => item.TryGetProperty(key,out var v) &&
             v.ValueKind==JsonValueKind.String ? v.GetString() : null;
+        IEnumerable<string> Recent()
+        {
+            if (!root.TryGetProperty("ipHistory",out var entries) || entries.ValueKind!=JsonValueKind.Array) yield break;
+            foreach (var item in entries.EnumerateArray().Take(8))
+                if (item.ValueKind==JsonValueKind.Object && item.TryGetProperty("time",out var t) &&
+                    t.ValueKind==JsonValueKind.Number && t.TryGetInt64(out long seconds) && seconds is >=0 and <253402214400 &&
+                    item.TryGetProperty("allowed",out var a) && a.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    yield return $"  {DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime:MM-dd HH:mm:ss}  {(a.GetBoolean()?"허용":"차단")}";
+        }
         string engine=Code(root,"engine") switch {
             "ppaso"=>"ppaso", "windows"=>"windows", "supertonic"=>"supertonic", _=>"—" };
+        if (Code(root,"httpEngine")==Preferences.CloudEngine) engine="클라우드 전용 서버";
         bool mismatch=Code(root,"version")!=ProductBuild.Version || Code(root,"edition")!=Preferences.Edition;
         string worker=Code(root,"lastWorkerFailure") switch {
             "load-timeout"=>"로딩 시간 초과", "load-transport"=>"시작 통신 실패",
             "render-timeout"=>"합성 시간 초과", "render-transport"=>"합성 통신 실패", _=>"—" };
+        static bool Flag(JsonElement item,string key) =>
+            item.TryGetProperty(key,out var field) && field.ValueKind==JsonValueKind.True;
+        string Summary(JsonElement item)
+        {
+            string when=item.TryGetProperty("at",out var at) && at.ValueKind==JsonValueKind.String &&
+                at.TryGetDateTimeOffset(out var date) ? date.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
+            string provider=Code(item,"provider") switch { "openai"=>"OpenAI · ", "elevenlabs"=>"ElevenLabs · ", _=>"" };
+            string stage=Code(item,"kind") switch {
+                "engine-start"=>"엔진 시작", "http-start"=>"서버 시작", "http-stop"=>"서버 중지",
+                "worker"=>"Ppaso 작업자", "render"=>"합성", "device"=>"장치", "playback"=>"재생",
+                "queue"=>"재생 대기열", "busy"=>"서버 혼잡", "cloud-wait"=>"합성 대기 시간 초과",
+                "provider-auth"=>"공급자 인증", "provider-network"=>"공급자 통신",
+                "provider-timeout"=>"응답 시간 초과", "provider-limit"=>"공급자 한도",
+                "provider-realtime"=>"Realtime 연결·응답", "provider-response"=>"공급자 응답",
+                "pcm-delivery"=>"PCM 전달", "budget-limit"=>"전송 한도", "budget-record"=>"전송량 기록",
+                "ip-settings"=>"설정 읽기", "ip-denied"=>"IP 차단", "http-rate"=>"분당 요청 한도",
+                "local-key"=>"로컬 인증", "local-access"=>"로컬 권한", "voice-policy"=>"음성 권한",
+                "cloud-only"=>"전용 서버", "model"=>"모델", "cleanup"=>"자동 정리",
+                "speed" or "input"=>"입력 검증", "preview"=>"시험 재생", "cloud"=>"클라우드",
+                "http"=>"HTTP 요청", _=>"기타" };
+            string outcome=Flag(item,"fallback") ? " · 로컬 대체 처리" :
+                Flag(item,"partial") ? " · PCM 전송 중단" :
+                item.TryGetProperty("httpStatus",out var s) && s.ValueKind==JsonValueKind.Number &&
+                s.TryGetInt32(out int code) && code is >=400 and <=599 ? $" · HTTP {code}" : "";
+            return $"{when}  {provider}{stage}{outcome}";
+        }
+        IEnumerable<string> Issues()
+        {
+            if (!root.TryGetProperty("recentIssues",out var list) || list.ValueKind!=JsonValueKind.Array ||
+                list.GetArrayLength()<2) yield break;
+            yield return "이전 진단 기록 · 최신순";
+            foreach (var item in list.EnumerateArray().Skip(1).Take(7))
+                if (item.ValueKind==JsonValueKind.Object) yield return "  "+Summary(item);
+        }
         string issue="최근 오류 기록 없음";
         string tip="";
         if (root.TryGetProperty("lastIssue",out var last) && last.ValueKind==JsonValueKind.Object)
         {
-            string when=last.TryGetProperty("at",out var at) && at.ValueKind==JsonValueKind.String &&
-                at.TryGetDateTimeOffset(out var date) ? date.ToLocalTime().ToString("MM-dd HH:mm:ss") : "—";
             int status=last.TryGetProperty("httpStatus",out var number) && number.ValueKind==JsonValueKind.Number &&
                 number.TryGetInt32(out var http) && http is >=400 and <=599 ? http : 0;
-            issue=$"최근 오류  {when}" + (status==0 ? "" : $"  ·  HTTP {status}");
+            issue="최근 진단  "+Summary(last);
             tip=Code(last,"kind") switch {
                 "device" or "playback"=>"출력 장치를 확인하고 새로 고침 후 다시 선택하세요.",
                 "queue"=>"재생 대기열이 가득 찼습니다. 재생이 끝나면 다시 요청하세요.",
                 "busy"=>"HTTP 요청이 밀려 있습니다. 동시 요청 수를 줄이세요.",
+                "local-key"=>"로컬 API 탭에서 전용 키 발급 여부와 호출 앱의 Bearer 키를 확인하세요.",
+                "engine-start"=>"선택한 로컬 엔진과 모델 설치 상태를 확인하세요.",
+                "http-start"=>"수신 주소, 포트 사용 여부와 HTTPS 인증서 설정을 확인하세요.",
+                "http-stop"=>"서버 상태를 다시 조회하고 필요하면 트레이에서 종료 후 다시 여세요.",
+                "worker"=>"Ppaso 작업자 응답 실패. 대기 시간이 지난 뒤 다시 요청하세요.",
+                "cloud-wait"=>"대기 시간을 초과해 합성을 시작하지 않았습니다. 대기열을 확인하세요.",
+                "provider-auth"=>"공급자 API 키와 선택한 모델의 합성 권한을 확인하세요.",
+                "provider-limit"=>"공급자 계정 사용량과 요청 제한을 확인하세요.",
+                "provider-network" or "provider-timeout"=>"공급자 연결과 사용량을 확인하세요. 전송 후 실패해도 비용이 발생할 수 있습니다.",
+                "provider-response"=>"모델·화자와 응답 음성 형식을 확인하세요.",
+                "provider-realtime"=>"OpenAI Realtime 연결, 모델 사용 권한과 응답 형식을 확인하세요.",
+                "pcm-delivery"=>"클라이언트의 연결과 수신 상태를 확인하세요.",
+                "budget-limit"=>"사용량 탭에서 공급자별 하루·월간 전송 한도와 잔여량을 확인하세요.",
+                "budget-record"=>"사용량 탭에서 기록 상태와 PC 날짜를 확인하고 설정을 다시 저장하세요.",
+                "voice-policy"=>"호출 음성 탭에서 허용된 모델·화자 조합을 확인하세요.",
+                "model"=>"모델 설치와 한국어 화자 목록을 확인하세요.",
+                "local-access"=>"로컬 API 탭에서 해당 동작의 권한과 로컬 대체 조건을 확인하세요.",
+                "http-rate"=>"IP 관리에서 분당 요청 한도를 확인하고 Retry-After 이후에 다시 요청하세요.",
+                "ip-denied"=>"IP 관리에서 호출 PC에 적용되는 허용·차단 규칙을 확인하세요.",
+                "ip-settings"=>"설정 파일과 API 권한을 확인하고 저장 및 적용을 누르세요.",
+                "cloud-only"=>"전용 모드에서는 engine을 elevenlabs 또는 openai로 지정하고 로컬 대체를 끄세요.",
+                "preview"=>"시험 재생을 마친 뒤 스피커 재생을 다시 요청하세요.",
+                "cloud"=>status switch {
+                    400=>"클라우드 속도는 0.70~1.20배, 소수점 둘째 자리까지 지원합니다.",
+                    401=>"호출 앱의 DK 접근 키와 Authorization 헤더를 확인하세요.",
+                    403=>"서버 또는 OpenAI 탭의 동작별 권한과 서비스 연결을 확인하세요.",
+                    429=>"하루·월간 전송 한도와 구독 사용량을 확인하세요.",
+                    504=>"클라우드 응답 시간 초과. 사용량 확인 후 다시 시도하세요.",
+                    _=>"클라우드 연결과 선택한 모델·화자, DK 접근 키를 확인하세요."
+                },
                 "speed"=>"Ppaso 속도를 0.80~1.20배로 지정하세요.",
                 "cleanup"=>"자동 정리 실패. 저장 폴더 권한과 사용 중인 파일을 확인하세요.",
                 "input"=>"입력 길이와 사전 적용 후 발음, 속도를 확인하세요.",
                 "render"=>"합성 실패. 엔진과 저장 공간을 확인하세요.",
                 _=>status switch {
                     400=>"JSON 형식과 문장 길이(1~100자), 속도를 확인하세요.",
-                    403=>"같은 PC에서 127.0.0.1 주소와 설정 포트를 사용하세요.",
-                    404 or 405=>"POST /api/tts로 요청하세요.",
+                    403=>"수신 주소, 포트, 요청 출처와 권한을 확인하세요.",
+                    404 or 405=>"API 경로와 메서드를 확인하세요. 합성은 POST, 조회는 GET입니다.",
                     408=>"요청이 지연됐습니다. 본문 전송 상태를 확인하세요.",
                     413=>"요청 본문을 8,192바이트 이내로 줄이세요.",
                     415=>"Content-Type을 application/json으로 지정하세요.",
                     _=>"엔진 상태를 확인하고 반복되면 진단을 저장하세요."
                 }
             };
+            if (Flag(last,"fallback")) tip="로컬 음성으로 대체 처리했습니다. 중복 방송을 피하려면 재생 상태를 먼저 확인하세요.";
+            if (Flag(last,"partial")) tip+=" 미완성 PCM은 폐기하고 재요청 전 사용량을 확인하세요.";
         }
         if (root.TryGetProperty("retryAfterMs",out var delay) && delay.ValueKind==JsonValueKind.Number &&
             delay.TryGetInt64(out long ms) && ms>0)
-            tip=$"작업자 재시도 대기 중입니다. {Math.Ceiling(ms/1000d)}초 후 다시 요청하세요.";
+            tip+=$"  Ppaso 작업자 재시도 대기 중입니다. {Math.Ceiling(ms/1000d)}초 후 다시 요청하세요.";
         return [
             $"DK TTS Engine  ·  {Preferences.Edition}  ·  v{ProductBuild.Version}",
             mismatch ? "엔진 판·버전 불일치 또는 미확인. 종료 후 같은 폴더에서 다시 여세요."
                 : $"조회  {DateTime.Now:yyyy-MM-dd HH:mm:ss}    엔진 버전 일치",
             issue, tip,
-            $"엔진  {engine}    PID  {Field("pid")}    웹 포트  {Field("httpPort")}",
+            $"엔진  {engine}    PID  {Field("pid")}    {(root.TryGetProperty("httpSecure",out var secure) && secure.ValueKind==JsonValueKind.True?"HTTPS":"HTTP")} 포트  {Field("httpPort")}",
             $"가동 시간  {Field("uptimeSec")}초    메모리  {Field("memoryMiB")} MiB",
-            $"요청  {Field("requests")}    신규 합성  {Field("calls")}    캐시 적중  {Field("hits")}",
+            $"HTTP PCM  완료 {Field("pcmCompleted")}    중단 {Field("pcmInterrupted")}    최근 첫 전송 {Field("pcmFirstMs")} ms",
+            $"클라우드 합성 {Field("cloudCalls")} (OpenAI {Field("openAiCalls")})    캐시 {Field("cloudHits")}    병합 {Field("cloudJoined")}    로컬 대체 {Field("cloudFallbacks")}",
+            $"로컬 요청  {Field("requests")}    신규 합성  {Field("calls")}    캐시 적중  {Field("hits")}",
             $"합성 실패  {Field("failed")}    평균 처리 시간  {Field("averageMs")} ms",
             $"재생  {Field("played")}    대기  {Field("queued")}    재생 실패  {Field("playFailures")}",
+            $"IP 판정  허용 {Field("ipAllowed")}    차단 {Field("ipDenied")}    한도 초과 {Field("httpLimited")}",
+            .. Recent(),
             $"HTTP 합성 대기  {Field("httpWaiting")}건    누적 대기  {Field("httpQueueMs")} ms",
             $"자동 정리 오류  {Field("cleanupErrors")}",
             $"작업자 장애  {Field("workerFailures")}    복구  {Field("workerRecoveries")}",
-            $"최근 작업자 오류  {worker}    재시도까지  {Field("retryAfterMs")} ms"
+            $"최근 작업자 오류  {worker}    재시도까지  {Field("retryAfterMs")} ms",
+            .. Issues()
         ];
     }
 

@@ -2,26 +2,26 @@
 
 Windows x64에서 한국어 안내 문장을 WAV로 만들고 재생하는 상주형 음성 합성 프로그램입니다. 트레이에서 설정을 관리하고, 명령줄이나 로컬 HTTP로 다른 프로그램과 연동할 수 있습니다. 같은 조건으로 요청한 전체 문장의 WAV를 재사용합니다.
 
-**1.0.1 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.0.1)**  |  [HTTP API 문서](docs/API.md)  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
+**1.1.0 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.1.0)**  |  [설치 및 설정](docs/USAGE.md)  |  [HTTP API 문서](docs/API.md)  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
 
 ## Windows x64 다운로드
 
 | 배포판 | 시작 방법 |
 | --- | --- |
-| [설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.1/DK-TTS-Setup.zip) | 전체 압축을 풀고 payload.zip을 그대로 둔 채 DK-TTS-Setup.exe를 실행합니다. |
-| [무설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.1/DK-TTS-Portable.zip) | 쓰기 가능한 새 폴더에 전체 압축을 풉니다. |
+| [설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.1.0/DK-TTS-Setup.zip) | 전체 압축을 풀고 payload.zip을 그대로 둔 채 DK-TTS-Setup.exe를 실행합니다. |
+| [무설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.1.0/DK-TTS-Portable.zip) | 쓰기 가능한 새 폴더에 전체 압축을 풉니다. |
 
-두 판 모두 **DK-TTS-Tray.exe**를 실행합니다. 코드 서명이 없는 정식 배포판입니다. [SHA-256 목록](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.1/SHA256SUMS.txt)과 다운로드 파일의 해시를 대조하세요. 기존 버전을 종료하고 새 폴더를 사용하세요.
+두 판 모두 **DK-TTS-Tray.exe**를 실행합니다. 코드 서명이 없는 정식 배포판입니다. [SHA-256 목록](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.1.0/SHA256SUMS.txt)과 다운로드 파일의 해시를 대조하세요. 기존 버전을 종료하고 새 폴더를 사용하세요.
 
 ### 기존 버전에서 업데이트하기
 
-v1.0.0에서 한글 경로 때문에 Supertonic 3 시험 합성에 실패했다면 앱을 v1.0.1로 업데이트하세요. 새 버전의 **모델 관리**에서 Supertonic 3를 다시 받으세요. 오류가 계속되면 프로그램 버전과 모델명, 화면의 16진수 오류 코드를 확인하세요.
+1. 이전 버전의 서버 자동 시작을 끄고 저장한 뒤 트레이에서 종료합니다. 기존 폴더는 새 버전의 동작을 확인할 때까지 보관하세요.
+2. 새 폴더에서 실행하고 **모델 관리 → 가져오기**로 이전 실행 폴더를 선택하세요. 모델마다 따로 가져옵니다. Ppaso는 Python과 wheel을 다시 내려받습니다.
+3. 엔진과 화자, 서버 접근 권한을 확인하고 **저장 및 적용**을 누릅니다. 1.0.1 설정은 첫 저장 시 분리됩니다. 구버전 복귀 전 [설정 이전과 복귀 안내](docs/USAGE.md)를 확인하세요.
 
-설정과 전체 문장 캐시는 같은 Windows 사용자 계정에서 공유합니다. 모델은 각 실행 폴더의 downloads에 남고 새 폴더로 자동 이전되지 않습니다. 이전 폴더는 새 버전의 시험을 마칠 때까지 보관하세요.
+### 클라우드와 문장 가공
 
-저장한 외부 모델이 없으면 해당 엔진과 서버의 자동 시작을 보류합니다. **모델 관리**에서 모델을 다시 받은 뒤 프로그램을 종료하고 다시 실행하세요. 다른 음성을 쓰려면 직접 엔진과 화자를 선택하고 **저장 및 적용**을 누르세요. 서버를 바로 켜려면 **서버 시작**을 누르세요.
-
-이전 버전으로 돌아가려면 새 버전을 종료한 뒤 이전 폴더에서 트레이를 실행하세요. 공용 설정은 자동으로 복원되지 않습니다. 로그인 자동 시작을 쓰는 경우 사용할 폴더에서 다시 저장하세요.
+**통합 설정**에서 ElevenLabs와 OpenAI를 연결해 음성을 합성할 수 있습니다. 클라우드 사용은 선택 사항이며 외부로 문장이 전송되고 비용이 발생할 수 있습니다. HTTP 호출에는 별도 권한과 허용할 음성 조합을 설정하세요. Codex CLI로 문장을 가공하려면 별도로 설치하고 로그인한 뒤 결과를 검토하세요.
 
 ### 로컬 서버와 트레이
 
@@ -75,9 +75,9 @@ $exe = "$out/DK-TTS-Engine.exe"
 
 ### 트레이
 
-`publish/lite/DK-TTS-Tray.exe`를 열어 음성, 속도, 출력 장치와 음량을 선택하고 **저장 및 적용**을 누릅니다. **시험 · 사전 · 캐시 · 진단**에서 발음 사전과 캐시를 관리할 수 있습니다. 창을 닫으면 트레이에 남습니다. 완전히 종료하려면 트레이 아이콘의 오른쪽 메뉴에서 **DK TTS Engine 종료**를 선택하세요.
+`publish/lite/DK-TTS-Tray.exe`를 열어 음성, 속도, 출력 장치와 음량을 선택하고 **저장 및 적용**을 누릅니다. **통합 설정**에서 발음 사전과 캐시를 관리할 수 있습니다. 창을 닫으면 트레이에 남습니다. 완전히 종료하려면 트레이 아이콘의 오른쪽 메뉴에서 **DK TTS Engine 종료**를 선택하세요.
 
-설정과 음성 파일은 `%LOCALAPPDATA%\DK TTS Engine` 아래에 남습니다. 버전별로 같은 사용자 설정을 공유합니다.
+설정과 음성 파일은 `%LOCALAPPDATA%\DK TTS Engine` 아래에 남습니다. 설치형과 무설치형은 같은 Windows 계정에서 설정과 캐시를 공유합니다. 1.1에서 분리한 설정은 1.0.1과 동기화되지 않습니다.
 
 ### 로컬 HTTP
 

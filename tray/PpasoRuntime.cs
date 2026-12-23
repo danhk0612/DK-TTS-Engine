@@ -15,6 +15,8 @@ internal static class PpasoRuntime
          "3387906E66109989603B877899D1AE3A0132795C9C73AD91A5E7C4C077177351", 653484)
     ];
 
+    internal static bool HasPending(string root)=>Inputs.Any(input=>ModelDownload.HasData(root,input.Hash));
+
     public static async Task PrepareAsync(string app, string stage,
         Func<string,string,string,long,Task> download, CancellationToken token)
     {

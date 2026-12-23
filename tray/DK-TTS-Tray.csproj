@@ -12,6 +12,14 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="DK-TTS.ico" />
+    <Compile Include="../src/ServiceKeyStore.cs" Link="ServiceKeyStore.cs" />
+    <Compile Include="../src/Audio.cs" Link="Audio.cs" />
+    <Compile Include="../src/PcmPlayback.cs" Link="PcmPlayback.cs" />
+    <Compile Include="../src/OpenAiSpeech.cs" Link="OpenAiSpeech.cs" />
+    <Compile Include="../src/ElevenBudget.cs" Link="ElevenBudget.cs" />
+    <Compile Include="../src/ElevenPcm.cs" Link="ElevenPcm.cs" />
+    <Compile Include="../src/HttpsOptions.cs" Link="HttpsOptions.cs" />
+    <Compile Include="../src/IpPolicy.cs" Link="IpPolicy.cs" />
     <Compile Include="../src/Preferences.cs" Link="Preferences.cs" />
     <Compile Include="../src/WaveDevice.cs" Link="WaveDevice.cs" />
   </ItemGroup>

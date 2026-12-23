@@ -1,5 +1,76 @@
 static class PreferenceTests
 {
+    static void MissingCurrent()
+    {
+        var temp=Directory.CreateTempSubdirectory("dk-missing-");
+        try
+        {
+            string root=temp.FullName;
+            var options=new Preferences { LocalPlay="deny", Eleven=new() { DayLimit=5 } };
+            options.Save(root);
+            string path=Path.Combine(root,Preferences.SettingsFile);
+            File.Move(path,path+".offline");
+            foreach (bool rollback in new[]{false,true})
+            {
+                if (rollback) File.WriteAllText(Path.Combine(root,"settings.json"),"{\"Volume\":17}");
+                try { Preferences.HttpSettings(root); throw new Exception("missing settings allowed HTTP"); }
+                catch (Preferences.HttpSettingsException) { }
+                try { Preferences.SavedLimits(root); throw new Exception("missing settings allowed billing"); }
+                catch (IOException) { }
+                if (Preferences.Load(root).Volume==17) throw new Exception("legacy settings unexpectedly reimported");
+            }
+            options.Save(root);
+            if (Preferences.HttpSettings(root)!=options) throw new Exception("settings not restored");
+        }
+        finally { temp.Delete(true); }
+    }
+
+    static void CheckBudget()
+    {
+        var folder=Directory.CreateTempSubdirectory("dk-limit-");
+        try
+        {
+            string root=folder.FullName;
+            var first=new DateOnly(2026,12,30);
+            var options=new ElevenOptions { DayLimit=10,MonthLimit=15 };
+            var settings=new Preferences { Eleven=options };
+            settings.Save(root);
+            if (Preferences.Load(root)!=settings) throw new Exception("Budget save");
+            void Reject(Action send)
+            {
+                try { send(); }
+                catch (BudgetException) { return; }
+                throw new Exception("Budget not enforced");
+            }
+            int successful=0;
+            Parallel.For(0,12,_=>{
+                try
+                {
+                    ElevenBudget.Reserve(root,new(),2,default,first);
+                    Interlocked.Increment(ref successful);
+                }
+                catch (BudgetException) { }
+            });
+            if (successful!=5 || ElevenBudget.Read(root,first)!=new ElevenBudget(first,10,10))
+                throw new Exception("Concurrent limit");
+            Reject(()=>ElevenBudget.Reserve(root,new(),1,default,first));
+            var tomorrow=first.AddDays(1);
+            Reject(()=>ElevenBudget.Reserve(root,options with { DayLimit=2 },3,default,tomorrow));
+            ElevenBudget.Reserve(root,options,5,default,tomorrow);
+            Reject(()=>ElevenBudget.Reserve(root,new(),1,default,tomorrow));
+            Reject(()=>ElevenBudget.Reserve(root,options,1,default,first));
+            var jan=tomorrow.AddDays(1);
+            ElevenBudget.Reserve(root,options,1,default,jan);
+            if (ElevenBudget.Read(root,jan)!=new ElevenBudget(jan,1,1)) throw new Exception("Month reset");
+            string ledger=Path.Combine(root,"eleven-attempts.json");
+            File.WriteAllText(ledger,"{}");
+            Reject(()=>ElevenBudget.Reserve(root,options,1,default,jan));
+            if (File.ReadAllText(ledger)!="{}") throw new Exception("Corrupt ledger overwritten");
+            Console.WriteLine("PASS budget save, concurrent attempts, stricter draft, day/year rollover, clock rollback and corrupt ledger");
+        }
+        finally { folder.Delete(true); }
+    }
+
     public static void Run()
     {
         static void Check(bool condition)
@@ -7,8 +78,18 @@ static class PreferenceTests
             if (!condition) throw new Exception("설정 복구 회귀 검사 실패");
         }
 
+        Check(EngineSpec.Find("unknown")==null);
+        foreach (string name in new[]{"windows","supertonic","ppaso"})
+        {
+            var spec=EngineSpec.For(name);
+            float min=name=="ppaso" ? 0.8f : 0.5f, max=name=="ppaso" ? 1.2f : 2f;
+            Check(spec.AcceptsSpeed(min) && spec.AcceptsSpeed(max) && !spec.AcceptsSpeed(float.NaN));
+            Check(!spec.AcceptsSpeed(MathF.BitDecrement(min)) && !spec.AcceptsSpeed(MathF.BitIncrement(max)));
+            Check(!spec.AcceptsSpeaker(-1) && spec.AcceptsSpeaker(0) && spec.AcceptsSpeaker(1)==(name!="ppaso"));
+            Check(spec.RequiresModel==(name!="windows") && spec.UsesThreads==(name!="windows"));
+        }
         var root = Directory.CreateTempSubdirectory("dk-settings-").FullName;
-        string path = Path.Combine(root,"settings.json");
+        string path = Path.Combine(root,Preferences.SettingsFile);
         try
         {
             Check(Preferences.ParseEntries(" DK = 디케이\r\n\n dk=소문자",out int line).Count==2 && line==0);
@@ -88,6 +169,42 @@ static class PreferenceTests
             var backups = Directory.GetFiles(root,"settings.corrupt-*.json");
             Check(backups.Length==broken.Length && backups.Select(File.ReadAllText).Order().SequenceEqual(broken.Order()));
 
+            foreach (bool ai in new[]{false,true})
+            {
+                try
+                {
+                    ElevenBudget.Reserve(ai ? OpenAiSpeech.BudgetRoot(root) : root,new(),1,default,openAiRoot:ai?root:null);
+                    throw new Exception("Quarantine bypass "+(ai?"OpenAI":"ElevenLabs"));
+                }
+                catch (BudgetException) { }
+            }
+            MissingCurrent();
+            CheckBudget();
+            var options=new ElevenOptions { ModelId="eleven_v3",VoiceId="voice-01",Speed=0.7m,Stability=1,Similarity=0 };
+            Check(!defaults.CloudOnly && defaults.EngineFor("http")==defaults.Engine);
+            var only=defaults with { CloudOnly=true,HttpEnabled=true };
+            only.Save(root,defaults);
+            Check(Preferences.Load(root)==only && only.EngineFor("http")=="cloud-only" &&
+                only.EngineFor("render")==defaults.Engine && only.EngineFor("start")==defaults.Engine);
+            defaults.Save(root,only);
+            Check(!defaults.Eleven.HttpAudio && !defaults.Eleven.HttpPlay && !defaults.Eleven.HttpCache);
+            options=options with { HttpAudio=true,HttpPlay=false,HttpCache=true };
+            var configured=defaults with { Eleven=options };
+            Check(configured.OnlyServicesChanged(defaults) && !(configured with { Port=12345 }).OnlyServicesChanged(defaults));
+            configured.Save(root,defaults);
+            Check(Preferences.Load(root)==configured && options.Ready);
+            Check(!(options with { VoiceId="" }).Ready);
+            (options with { Speed=1.20m,Stability=0,Similarity=1 }).Validate();
+            foreach (var bad in new ElevenOptions[] { null!,options with { ModelId=null! },options with { VoiceId="../other" },
+                options with { Speed=1.21m },options with { Speed=0.69m },options with { Similarity=-0.01m },
+                options with { Stability=1.01m },options with { Speed=1.001m },options with { DayLimit=-1 },options with { MonthLimit=100000001 } })
+            {
+                try { (configured with { Eleven=bad }).Save(root,configured); Check(false); }
+                catch (InvalidDataException) { }
+            }
+            Check(Preferences.Load(root)==configured);
+            defaults.Save(root,configured);
+            Console.WriteLine("PASS ElevenLabs defaults, separate edits, round trip, IDs, bounds and failed save");
             var custom = defaults with { CacheLimitMiB=2048, CacheDays=15, OutputHours=48, AutoCleanup=true };
             custom.Save(root,defaults);
             Check(Preferences.Load(root)==custom);

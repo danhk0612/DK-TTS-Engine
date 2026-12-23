@@ -4,7 +4,10 @@ using System.IO.Pipes;
 using System.Security.Principal;
 using System.Text.Json;
 
-record Settings(string Name, int Threads, int Speaker);
+record Settings(string Name, int Threads, int Speaker)
+{
+    internal bool CloudOnly => Name==Preferences.CloudEngine;
+}
 record Command(string Mode, Settings Settings, Request? Input = null, bool Play = false, int Port = 18765);
 record Reply(string? Value = null, string? Error = null);
 
@@ -19,10 +22,20 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
     sealed record Active(Settings Settings,string Id);
     volatile Active? generating;
     volatile HttpTts? http;
+    volatile bool shuttingDown;
     int playFailures;
-    sealed record Issue(DateTimeOffset at,string kind,int? httpStatus);
+    sealed record Issue(DateTimeOffset at,string kind,int? httpStatus,string? provider,bool fallback,bool partial);
+    readonly Queue<Issue> recentIssues=new();
     volatile Issue? lastIssue;
-    void Report(string kind,int? status=null) => lastIssue=new(DateTimeOffset.UtcNow,kind,status);
+    void Report(string kind,int? status=null,string? provider=null,bool fallback=false,bool partial=false)
+    {
+        lock (metrics)
+        {
+            lastIssue=new(DateTimeOffset.UtcNow,kind,status,provider,fallback,partial);
+            if (recentIssues.Count>=8) recentIssues.Dequeue();
+            recentIssues.Enqueue(lastIssue);
+        }
+    }
     volatile Engine? engine;
     volatile Settings? current;
     int loads, calls, hits, failed, cleanupErrors;
@@ -112,6 +125,17 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
 
     public static string? Call(Command command, CancellationToken token)
     {
+        // Version 1.0.1 shares the pipe name but does not understand the newer HTTP policy.
+        if (command.Mode is "http" or "start" or "render" && Mutex.TryOpenExisting(Owner,out var owner))
+        {
+            owner.Dispose();
+            using (var state=JsonDocument.Parse(Call(new("status",command.Settings),token) ?? "{}"))
+            {
+                var root=state.RootElement;
+                ProductBuild.CheckResident(root.TryGetProperty("version",out var version) ? version.GetString() : null,
+                    root.TryGetProperty("edition",out var edition) ? edition.GetString() : null);
+            }
+        }
         using var pipe = new NamedPipeClientStream(".", Name, PipeDirection.InOut, Options, TokenImpersonationLevel.Identification);
         Connect(pipe, command.Mode is "render" or "start" or "http", token);
         Send(pipe, command).GetAwaiter().GetResult();
@@ -156,25 +180,30 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
             uptimeSec=(long)uptime.Elapsed.TotalSeconds, memoryMiB, requests, queued=playback.Queued,
             averageMs=requests==0 ? 0 : Math.Round(elapsedMs/requests,2),
             generateMs, waveMs, httpWriteMs=server?.WriteMs ?? 0,
+            httpLimited=server?.Rate.Limited ?? 0, ipAllowed=server?.IpAllowed ?? 0, ipDenied=server?.IpDenied ?? 0, ipHistory=server?.IpHistory,
+            cloudFallbacks=server?.Fallbacks ?? 0,
+            pcmCompleted=server?.PcmCompleted ?? 0, pcmInterrupted=server?.PcmInterrupted ?? 0, pcmFirstMs=server?.PcmFirstMs ?? 0,
+            openAiCalls=server?.Cloud?.OpenAiCalls ?? 0,
+            cloudCalls=server?.Cloud?.Calls ?? 0, cloudHits=server?.Cloud?.Hits ?? 0, cloudJoined=server?.Joined ?? 0,
             httpWaiting=server?.Waiting ?? 0, httpQueueMs=Math.Round(server?.QueueMs ?? 0,2),
-            loads, calls, hits, failed, cleanupErrors, lastIssue, workerFailures=health.Failures,
+            loads, calls, hits, failed, cleanupErrors, lastIssue, recentIssues=recentIssues.Reverse().ToArray(), workerFailures=health.Failures,
             workerRecoveries=health.Recoveries, lastWorkerFailure=health.LastFailure,
             retryAfterMs=Math.Max(0,health.RetryAfter-Environment.TickCount64),
             engine = settings?.Name, threads = settings?.Threads, played = playback.Played,
-            speaker = settings?.Speaker, httpPort = server?.Port,
-            httpEngine = defaults?.Name, httpThreads = defaults?.Threads,
-            httpSpeaker = defaults?.Speaker, playFailures = Volatile.Read(ref playFailures)
+            speaker = settings?.Speaker, httpPort = server?.Port, httpSecure=server?.Endpoint.Enabled ?? false,
+            httpEngine = defaults?.Name, httpThreads = defaults?.CloudOnly==true ? null : defaults?.Threads,
+            httpCloudOnly=defaults?.CloudOnly ?? false,
+            httpSpeaker = defaults?.CloudOnly==true ? null : defaults?.Speaker, playFailures = Volatile.Read(ref playFailures)
         });
     }
 
     void Select(Settings settings,CancellationToken token=default)
     {
-        if (settings.Name is not ("ppaso" or "windows" or "supertonic") ||
-            settings.Threads is < 1 or > 2 || settings.Speaker < 0 ||
-            (settings.Name == "ppaso" && settings.Speaker != 0))
+        if (EngineSpec.Find(settings.Name) is not { } spec ||
+            settings.Threads is < 1 or > 2 || !spec.AcceptsSpeaker(settings.Speaker))
             throw new ArgumentException("지원하지 않는 엔진 설정입니다.");
         if (!Preferences.Engines.Contains(settings.Name)) throw new ArgumentException("이 패키지에 포함되지 않은 엔진입니다.");
-        if (settings == current) { engine!.Prepare(); return; }
+        if (settings == current) { engine!.Prepare(token); return; }
         if (!Preferences.Available(settings.Name)) throw new IOException("모델 관리에서 먼저 다운로드하세요.");
         current = null;
         engine?.Dispose();
@@ -200,7 +229,7 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
     {
         var active=generating;
         if (active==null || active.Settings!=settings || !options.CacheEnabled || input.Speaker!=settings.Speaker ||
-            (settings.Name=="ppaso" && input.Speed is < 0.8f or > 1.2f)) return null;
+            !EngineSpec.For(settings.Name).AcceptsSpeed(input.Speed)) return null;
         token.ThrowIfCancellationRequested();
         var watch=Stopwatch.StartNew();
         string id=CacheId(active.Id,input.Text,options.ApplyDictionary(input.Text));
@@ -222,7 +251,7 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
     T RenderCore<T>(Settings settings, Request input, Preferences options, CancellationToken token, Func<Cache,T> resolve)
     {
         if (input.Speaker != settings.Speaker) throw new ArgumentException("화자 불일치");
-        if (settings.Name=="ppaso" && input.Speed is < 0.8f or > 1.2f)
+        if (!EngineSpec.For(settings.Name).AcceptsSpeed(input.Speed))
             throw new ArgumentException("Ppaso 속도는 0.80~1.20배입니다.");
         lock (metrics) requests++;
         var watch=Stopwatch.StartNew();
@@ -231,7 +260,9 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
             // Same identity: use a verified whole sentence even during worker cooldown.
             // On a miss Generate launches or recovers the child. Explicit start still prepares it.
             token.ThrowIfCancellationRequested();
-            if (current!=settings) Select(settings,token);
+            // Supertonic receives Sid per utterance. Keep the loaded model when only that ID changes.
+            if (current!=settings && !(current is { Name:"supertonic" } active &&
+                settings.Name==active.Name && settings.Threads==active.Threads)) Select(settings,token);
             int before=calls;
             var spoken = options.ApplyDictionary(input.Text);
             string id=CacheId(engine!.Id,input.Text,spoken);
@@ -265,7 +296,7 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
         catch (Exception) { Interlocked.Increment(ref playFailures); Report("playback"); }
     }
 
-    byte[]? RenderHttp(Settings settings, Request input, bool play, CancellationToken token, Preferences? snapshot=null)
+    byte[]? RenderHttp(Settings settings, Request input, bool play, CancellationToken token, Preferences? snapshot=null,Action? authorize=null)
     {
         if (!play && generating!=null &&
             TryConcurrentHit(settings,input,token,snapshot ?? Preferences.Load(root)) is { } hit) return hit;
@@ -274,41 +305,68 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
         {
             token.ThrowIfCancellationRequested();
             var options = snapshot ?? Preferences.Load(root);
-            if (play) playback.CheckAvailable(options);
+            authorize?.Invoke();
+            using var reservation=play ? playback.CheckAvailable(options) : null;
             var data = RenderWave(settings,input,options,token);
             token.ThrowIfCancellationRequested();
             if (!play) return data;
-            _ = ObservePlayback(playback.Enqueue(data,options));
+            authorize?.Invoke();
+            _ = ObservePlayback(reservation!.Enqueue(data));
             return null;
         }
         finally { synthesis.Exit(); }
     }
 
-    internal void StartHttp(Settings settings, int port)
+    HttpTts CreateListener(Settings settings,int port,
+        Func<CloudService,(string Key,long Stamp)?> credentials,HttpClient provider,OpenAiSpeech.Connect? connect=null)
     {
+        var keys=new ApiKeys(credentials);
+        var endpoint=Preferences.HttpSettings(root).Https;
+        return new HttpTts(port,settings,root,RenderHttp,TryConcurrentHit,endpoint)
+        {
+            OnError=(status,kind,provider,partial)=>Report(kind,status,provider,partial:partial),
+            OnFallback=kind=>Report(kind,null,"elevenlabs",true),
+            Keys=keys,
+            Cloud=new ElevenHttp(root,playback,task=>_ = ObservePlayback(task),keys,provider,endpoint,connect)
+        };
+    }
+
+    internal void StartHttp(Settings settings, int port,CancellationToken token=default) =>
+        StartHttpCore(settings,port,ServiceKeyStore.ReadVersioned,ElevenSpeech.Client,token);
+
+    void StartHttpCore(Settings settings,int port,
+        Func<CloudService,(string Key,long Stamp)?> credentials,HttpClient provider,CancellationToken token=default)
+    {
+        if (shuttingDown) throw new OperationCanceledException();
         if (port is < 1024 or > 65535) throw new ArgumentException("포트 범위 1024~65535");
         if (http!=null)
         {
-            if (http.Port!=port)
-                throw new ArgumentException("기존 HTTP 포트를 변경하려면 먼저 --mode http-stop을 실행하세요.");
+            if (http.Port!=port || http.Endpoint!=Preferences.HttpSettings(root).Https)
+                throw new ArgumentException("수신 주소나 포트를 변경하려면 먼저 --mode http-stop을 실행하세요.");
+            if (settings.CloudOnly)
+            {
+                http.Update(settings);
+                return;
+            }
             if (http.Settings!=settings || current!=settings)
             {
                 lock (synthesis)
                 {
-                    Select(settings);
+                    Select(settings,token);
                     http.Update(settings);
                 }
             }
             return;
         }
         // Reserve the URL before changing the engine used by existing pipe clients.
-        var listener = new HttpTts(port,settings,root,RenderHttp,TryConcurrentHit)
-            { OnError=(status,kind)=>Report(kind,status) };
+        var listener=CreateListener(settings,port,credentials,provider);
         try
         {
-            lock (synthesis) Select(settings);
+            if (!settings.CloudOnly)
+                lock (synthesis) Select(settings,token);
             listener.Begin();
             http = listener;
+            if (shuttingDown) listener.RequestStop();
         }
         catch
         {
@@ -325,25 +383,26 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
             Reply reply;
             try
             {
+                token.ThrowIfCancellationRequested();
                 if (command.Mode == "status") reply = new(Status());
                 else if (command.Mode == "play-stop") { playback.StopCurrent(); reply=new(Status()); }
                 else if (command.Mode == "queue-clear") { playback.Clear(); reply=new(Status()); }
-                else if (command.Mode == "start") { lock (synthesis) Select(command.Settings); reply = new(Status()); }
-                else if (command.Mode == "http") { StartHttp(command.Settings,command.Port); reply = new(Status()); }
+                else if (command.Mode == "start") { lock (synthesis) Select(command.Settings,token); reply = new(Status()); }
+                else if (command.Mode == "http") { StartHttp(command.Settings,command.Port,token); reply = new(Status()); }
                 else if (command.Mode == "http-stop") { http?.Dispose(); http=null; reply = new(Status()); }
                 else if (command.Mode == "render" && command.Input != null)
                 {
-                    var input = command.Input.Normalize();
                     Task? completion = null;
                     try
                     {
+                        var input = command.Input.Normalize();
                         lock (synthesis)
                         {
                             var options = Preferences.Load(root);
                             if (command.Play)
                             {
-                                playback.CheckAvailable(options);
-                                completion = playback.Enqueue(RenderWave(command.Settings,input,options,token),options);
+                                using var reservation=playback.CheckAvailable(options);
+                                completion = reservation.Enqueue(RenderWave(command.Settings,input,options,token));
                             }
                             else undelivered = Render(command.Settings,input,options,token);
                         }
@@ -352,6 +411,7 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
                     catch (Playback.DeviceException) { Report("device"); throw; }
                     catch (ArgumentException) { Report("input"); throw; }
                     catch (OperationCanceledException) { throw; }
+                    catch (WorkerUnavailable) { Report("worker"); throw; }
                     catch { Report("render"); throw; }
                     if (completion!=null)
                     {
@@ -363,7 +423,16 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
                 }
                 else throw new ArgumentException("지원하지 않는 요청입니다.");
             }
-            catch (Exception e) { reply = new(Error: e is ArgumentException or InvalidDataException or IOException ? e.Message : "요청 처리 실패"); }
+            catch (Exception e)
+            {
+                if (e is not OperationCanceledException && !token.IsCancellationRequested)
+                {
+                    if (command.Mode=="start") Report(e is WorkerUnavailable ? "worker" : "engine-start");
+                    if (command.Mode=="http") Report(e is WorkerUnavailable ? "worker" : "http-start");
+                    if (command.Mode=="http-stop") Report("http-stop");
+                }
+                reply = new(Error: e is ArgumentException or InvalidDataException or IOException ? e.Message : "요청 처리 실패");
+            }
             try { await Send(pipe,reply); }
             catch (Exception e) when (e is IOException or OperationCanceledException or InvalidOperationException)
             {
@@ -404,6 +473,7 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
         try
         {
             using var host = new Resident(root);
+            using var requests=CancellationTokenSource.CreateLinkedTokenSource(token);
             using var cleanup = new Timer(_ => host.Cleanup(),null,TimeSpan.Zero,TimeSpan.FromHours(1));
             bool firstRequest = true;
             while (!token.IsCancellationRequested)
@@ -420,7 +490,7 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
                     timeout.CancelAfter(5000);
                     var command = Read<Command>(pipe,timeout.Token).GetAwaiter().GetResult();
                     if (command.Mode == "stop") { shutdown = pipe; break; }
-                    pending.Add(host.Dispatch(pipe,command,token));
+                    pending.Add(host.Dispatch(pipe,command,requests.Token));
                     if (firstRequest && command.Mode=="http")
                     {
                         pending[^1].GetAwaiter().GetResult();
@@ -433,6 +503,8 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
                     pipe.Dispose();
                 }
             }
+            host.BeginShutdown();
+            requests.Cancel();
             Task.WaitAll(pending.ToArray());
         }
         finally
@@ -473,8 +545,16 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
         finally { dir.Delete(true); }
     }
 
+    void BeginShutdown()
+    {
+        shuttingDown=true;
+        playback.BeginShutdown();
+        http?.RequestStop();
+    }
+
     public void Dispose()
     {
+        BeginShutdown();
         http?.Dispose();
         playback.Dispose();
         engine?.Dispose();
