@@ -4,6 +4,8 @@ Windows x64에서 한국어 안내 문장을 WAV로 만들고 재생하는 상�
 
 **1.1.0 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.1.0)**  |  [설치 및 설정](docs/USAGE.md)  |  [HTTP API 문서](docs/API.md)  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
 
+[개발 인계 및 실사용 오류 기록](START_HERE.md) · [1.1.0 이후 개발 계획](docs/ROADMAP.md)
+
 ## Windows x64 다운로드
 
 | 배포판 | 시작 방법 |
