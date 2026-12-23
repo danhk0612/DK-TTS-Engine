@@ -2,7 +2,7 @@
 
 Windows x64에서 한국어 안내 문장을 WAV로 만들고 재생하는 상주형 음성 합성 프로그램입니다. 트레이에서 설정을 관리하고, 명령줄이나 로컬 HTTP로 다른 프로그램과 연동할 수 있습니다. 같은 조건으로 요청한 전체 문장의 WAV를 재사용합니다.
 
-**1.0.0 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.0.0)**  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
+**1.0.0 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.0.0)**  |  [HTTP API 문서](docs/API.md)  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
 
 ## Windows x64 다운로드
 
@@ -78,6 +78,8 @@ $exe = "$out/DK-TTS-Engine.exe"
 설정과 음성 파일은 `%LOCALAPPDATA%\DK TTS Engine` 아래에 남습니다. 버전별로 같은 사용자 설정을 공유합니다.
 
 ### 로컬 HTTP
+
+[HTTP API 연동 가이드](docs/API.md)에서 WAV 저장, 서버 재생, 요청 필드, 오류 코드와 진단 방법을 확인하세요.
 
 ~~~powershell
 & $exe --mode http --engine windows --port 18765
