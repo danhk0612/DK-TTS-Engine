@@ -20,7 +20,7 @@ static class Program
             form.Shown += async (_,_) =>
             {
                 if (args.Contains("--background")) form.Hide();
-                await form.StartEngine();
+                await form.StartEngine(startup:true);
             };
             Application.Run(form);
         }
@@ -86,12 +86,6 @@ static class Controller
         return (await output).Trim();
     }
 
-    public static async Task<string> Apply(Preferences options, bool resetWeb)
-    {
-        if (resetWeb) await Run("http-stop",true);
-        return await Run(options.HttpEnabled ? "http" : "start",options:options);
-    }
-
     static void SetLogin(bool enabled)
     {
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -104,15 +98,12 @@ static class Controller
     sealed record Live(string? engine,int? threads,int? speaker,int? httpPort,
         string? httpEngine,int? httpThreads,int? httpSpeaker);
 
-    public static Task<string> Save(Preferences previous, Preferences next) =>
-        SaveCore(previous,next,Preferences.Root,(mode,prefs)=>Run(mode,prefs==null,prefs),SetLogin);
+    public static Task<string> Save(Preferences previous, Preferences next,bool startWeb=false,bool automatic=false) =>
+        SaveCore(previous,next,Preferences.Root,(mode,prefs)=>Run(mode,prefs==null,prefs),SetLogin,startWeb,automatic);
 
     internal static async Task<string> SaveCore(Preferences previous, Preferences next,string root,
-        Func<string,Preferences?,Task<string>> execute,Action<bool> login)
+        Func<string,Preferences?,Task<string>> execute,Action<bool> login,bool startWeb,bool automatic)
     {
-        bool resetWeb = previous.HttpEnabled!=next.HttpEnabled ||
-            next.HttpEnabled && (previous.Port!=next.Port || previous.Engine!=next.Engine ||
-                previous.Speaker!=next.Speaker || previous.Threads!=next.Threads);
         next.Validate();
         // Reject a stale dialog before changing the running model or HTTP listener.
         // Save checks again under the cross-session lock before replacing the file.
@@ -129,16 +120,19 @@ static class Controller
             Port=port, Engine=live.httpEngine ?? model.Engine, Threads=live.httpThreads ?? model.Threads,
             Speaker=live.httpSpeaker ?? model.Speaker
         } : null;
-        if (resetWeb && listener!=null) await execute("http-stop",null);
+        bool resetWeb=listener!=null && !automatic && listener.Port!=next.Port;
+        bool useWeb=listener!=null || startWeb;
+        if (resetWeb) await execute("http-stop",null);
         bool committed=false, opened=false;
         try
         {
-            var state=await execute(next.HttpEnabled ? "http" : "start",next);
-            opened=next.HttpEnabled && (listener==null || resetWeb);
+            var target=automatic && listener!=null ? next with { Port=listener.Port } : next;
+            var state=await execute(useWeb ? "http" : "start",target);
+            opened=useWeb && (listener==null || resetWeb);
             next.Save(root,previous);
             committed=true;
             // An explicit save also moves an existing startup entry to this installation.
-            if (next.RunAtLogin || previous.RunAtLogin) login(next.RunAtLogin);
+            if (!automatic && (next.RunAtLogin || previous.RunAtLogin)) login(next.RunAtLogin);
             return state;
         }
         catch (Exception original)
@@ -159,7 +153,7 @@ static class Controller
             {
                 if (opened) await Restore("http-stop",null);
                 // A failed port rebind must not prevent recovery of the selected voice.
-                if (!resetWeb || listener==null || !await Restore("http",listener) ||
+                if (listener==null || !await Restore("http",listener) ||
                     listener.Engine!=model.Engine || listener.Threads!=model.Threads || listener.Speaker!=model.Speaker)
                     await Restore("start",model);
             }

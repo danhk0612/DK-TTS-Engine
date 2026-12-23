@@ -148,6 +148,7 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
         // A status or playback control must not wait for an unresponsive model.
         var settings=current;
         var server=http;
+        var defaults=server?.Settings;
         long memoryMiB=MemoryMiB(out var workerPid);
         lock (metrics) return JsonSerializer.Serialize(new {
             version=ProductBuild.Version, edition=Preferences.Edition,
@@ -161,8 +162,8 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
             retryAfterMs=Math.Max(0,health.RetryAfter-Environment.TickCount64),
             engine = settings?.Name, threads = settings?.Threads, played = playback.Played,
             speaker = settings?.Speaker, httpPort = server?.Port,
-            httpEngine = server?.Settings.Name, httpThreads = server?.Settings.Threads,
-            httpSpeaker = server?.Settings.Speaker, playFailures = Volatile.Read(ref playFailures)
+            httpEngine = defaults?.Name, httpThreads = defaults?.Threads,
+            httpSpeaker = defaults?.Speaker, playFailures = Volatile.Read(ref playFailures)
         });
     }
 
@@ -288,13 +289,20 @@ sealed partial class Resident(string root, Playback? device = null) : IDisposabl
         if (port is < 1024 or > 65535) throw new ArgumentException("포트 범위 1024~65535");
         if (http!=null)
         {
-            if (http.Port!=port || http.Settings!=settings)
-                throw new ArgumentException("기존 HTTP 설정을 변경하려면 먼저 --mode http-stop을 실행하세요.");
+            if (http.Port!=port)
+                throw new ArgumentException("기존 HTTP 포트를 변경하려면 먼저 --mode http-stop을 실행하세요.");
+            if (http.Settings!=settings || current!=settings)
+            {
+                lock (synthesis)
+                {
+                    Select(settings);
+                    http.Update(settings);
+                }
+            }
             return;
         }
         // Reserve the URL before changing the engine used by existing pipe clients.
-        var listener = new HttpTts(port,settings,root,(input,play,token,prefs) => RenderHttp(settings,input,play,token,prefs),
-            (input,token,prefs)=>TryConcurrentHit(settings,input,token,prefs))
+        var listener = new HttpTts(port,settings,root,RenderHttp,TryConcurrentHit)
             { OnError=(status,kind)=>Report(kind,status) };
         try
         {

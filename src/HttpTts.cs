@@ -15,18 +15,20 @@ sealed class HttpTts : IDisposable
     const int MaxPending=MaxActive+8;
     int reading;
     internal int Reading => Volatile.Read(ref reading);
-    sealed record Job(Request Input,bool Play,Preferences Options,long Ready,TaskCompletionSource<byte[]?> Done);
+    sealed record Job(Settings Model,Request Input,bool Play,Preferences Options,long Ready,TaskCompletionSource<byte[]?> Done);
     readonly Channel<Job> jobs=Channel.CreateBounded<Job>(new BoundedChannelOptions(MaxPending) { SingleReader=true });
     Task? loop, consumer;
     long queueTicks;
     public double QueueMs => Interlocked.Read(ref queueTicks)*1000d/Stopwatch.Frequency;
     public int Waiting => jobs.Reader.Count;
-    readonly Func<Request,CancellationToken,Preferences,byte[]?>? lookup;
-    readonly Func<Request, bool, CancellationToken, Preferences, byte[]?> render;
+    readonly Func<Settings,Request,CancellationToken,Preferences,byte[]?>? lookup;
+    readonly Func<Settings, Request, bool, CancellationToken, Preferences, byte[]?> render;
     long writeTicks;
     public double WriteMs => Interlocked.Read(ref writeTicks)*1000d/Stopwatch.Frequency;
     public int Port { get; }
-    public Settings Settings { get; }
+    volatile Settings defaults;
+    public Settings Settings => defaults;
+    internal void Update(Settings settings) => defaults=settings;
     internal Action<int,string>? OnError { get; init; }
 
     sealed record Body(string text, float? speed = null, string action = "audio");
@@ -35,12 +37,12 @@ sealed class HttpTts : IDisposable
         AllowDuplicateProperties = false
     };
 
-    public HttpTts(int port, Settings settings, string root, Func<Request,bool,CancellationToken,Preferences,byte[]?> render,
-        Func<Request,CancellationToken,Preferences,byte[]?>? lookup=null)
+    public HttpTts(int port, Settings settings, string root, Func<Settings,Request,bool,CancellationToken,Preferences,byte[]?> render,
+        Func<Settings,Request,CancellationToken,Preferences,byte[]?>? lookup=null)
     {
         this.root = root;
         Port = port;
-        Settings = settings;
+        defaults = settings;
         this.render = render;
         this.lookup = lookup;
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -124,7 +126,7 @@ sealed class HttpTts : IDisposable
         {
             if (stop.IsCancellationRequested) { job.Done.TrySetCanceled(); continue; }
             Interlocked.Add(ref queueTicks,Stopwatch.GetTimestamp()-job.Ready);
-            try { job.Done.TrySetResult(render(job.Input,job.Play,stop.Token,job.Options)); }
+            try { job.Done.TrySetResult(render(job.Model,job.Input,job.Play,stop.Token,job.Options)); }
             catch (Exception e) { job.Done.TrySetException(e); }
         }
     }
@@ -171,13 +173,15 @@ sealed class HttpTts : IDisposable
             var body = JsonSerializer.Deserialize<Body>(buffer.AsSpan(0,length),Json);
             if (body?.text==null || body.action is not ("audio" or "play"))
                 return Error(400,"text 또는 action 오류");
+            // Preserve the accepted request's model across lookup and queued synthesis.
+            var model = Settings;
             var prefs = Preferences.Load(root);
-            float speed = body.speed ?? (prefs.Engine==Settings.Name ? prefs.Speed : 1);
-            var input = new Request(body.text,speed,Settings.Speaker).Normalize();
-            if (Settings.Name=="ppaso" && input.Speed is < 0.8f or > 1.2f) return Error(400,"Ppaso 속도는 0.80~1.20배입니다.","speed");
-            if (body.action=="audio" && lookup?.Invoke(input,stop.Token,prefs) is { } hit) return (200,hit);
+            float speed = body.speed ?? (prefs.Engine==model.Name ? prefs.Speed : 1);
+            var input = new Request(body.text,speed,model.Speaker).Normalize();
+            if (model.Name=="ppaso" && input.Speed is < 0.8f or > 1.2f) return Error(400,"Ppaso 속도는 0.80~1.20배입니다.","speed");
+            if (body.action=="audio" && lookup?.Invoke(model,input,stop.Token,prefs) is { } hit) return (200,hit);
             var done=new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!jobs.Writer.TryWrite(new Job(input,body.action=="play",prefs,Stopwatch.GetTimestamp(),done)))
+            if (!jobs.Writer.TryWrite(new Job(model,input,body.action=="play",prefs,Stopwatch.GetTimestamp(),done)))
                 return Error(503,"HTTP 요청을 접수할 수 없습니다.","busy");
             byte[]? wave = await done.Task;
             return wave==null ? (202,JsonSerializer.SerializeToUtf8Bytes(new { accepted=true })) : (200,wave);

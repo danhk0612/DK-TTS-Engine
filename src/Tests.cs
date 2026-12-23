@@ -17,15 +17,17 @@ static class Tests
             CheckBodyTimeout(port,temp.FullName).GetAwaiter().GetResult();
             byte[] expected=new Audio(22050,[1,0]).ToWave();
             int calls=0;
-            using var http=new HttpTts(port,new("ppaso",2,0),temp.FullName,(input,_,_,_)=>{
+            using var http=new HttpTts(port,new("ppaso",2,0),temp.FullName,(_,input,_,_,_)=>{
                 Interlocked.Increment(ref calls);
                 if (input.Text=="fail") throw new IOException("test");
+                if (input.Text=="default" && input.Speed!=1.1f || input.Text=="override" && input.Speed!=0.9f)
+                    throw new Exception("HTTP 속도 변경 실패");
                 return expected;
             });
             http.Begin();
-            byte[] Post(string text,int status=200)
+            byte[] Post(string text,int status=200,float? speed=null)
             {
-                using var body=new StringContent(JsonSerializer.Serialize(new {text}),System.Text.Encoding.UTF8,"application/json");
+                using var body=new StringContent(JsonSerializer.Serialize(new {text,speed}),System.Text.Encoding.UTF8,"application/json");
                 using var response=client.PostAsync($"http://127.0.0.1:{port}/api/tts",body).GetAwaiter().GetResult();
                 if ((int)response.StatusCode!=status) throw new Exception("unexpected HTTP status");
                 return response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
@@ -33,6 +35,11 @@ static class Tests
             Post("fail",503);
             if (!Post("next").SequenceEqual(expected) || calls!=2) throw new Exception("HTTP recovery failed");
             Console.WriteLine("PASS loopback 503 then 200 after simulated failure");
+            http.Update(new Settings("windows",1,0));
+            new Preferences { Engine="windows", Speed=1.1f }.Save(temp.FullName);
+            Post("default");
+            Post("override",speed:0.9f);
+            Console.WriteLine("PASS HTTP changed speed default and explicit request override");
             foreach (int n in new[]{1,8,15,16})
                 CheckSlowBody(client,port,()=>Post("3층입니다."),n);
         }
@@ -230,7 +237,7 @@ static class Tests
         // Raw loopback clients keep a body unfinished without a client-side timeout.
         var wave=new Audio(22050,[1,0]).ToWave();
         int calls=0;
-        using var server=new HttpTts(port,new Settings("ppaso",2,0),root,(_,_,_,_)=>{
+        using var server=new HttpTts(port,new Settings("ppaso",2,0),root,(_,_,_,_,_)=>{
             Interlocked.Increment(ref calls);
             return wave;
         });
@@ -300,7 +307,11 @@ static class Tests
             release.Reset();
             order.Clear();
             var tasks=new List<Task>();
-            using (var server=new HttpTts(port,new Settings("ppaso",2,0),root,(input,play,token,prefs)=>{
+            using (var server=new HttpTts(port,new Settings("ppaso",2,0),root,(model,input,play,token,prefs)=>{
+                bool changed=int.Parse(input.Text)>=4;
+                if (model!=(changed ? new Settings("windows",1,3) : new Settings("ppaso",2,0)) ||
+                    input.Speaker!=model.Speaker)
+                    throw new Exception("HTTP 대기 중 엔진 또는 화자 변경");
                 order.Add(input.Text);
                 if (order.Count==1)
                 {
@@ -315,6 +326,7 @@ static class Tests
                 if (!started.Wait(2000)) throw new TimeoutException("HTTP 처리 시작 지연");
                 for (int i=1;i<8;i++)
                 {
+                    if (i==4) server.Update(new Settings("windows",1,3));
                     tasks.Add(Post(i,shutdown));
                     if (!SpinWait.SpinUntil(()=>server.Waiting==i,1500)) throw new TimeoutException("HTTP 대기열 검사 실패");
                 }
@@ -332,7 +344,7 @@ static class Tests
                 if (order.Count!=1) throw new Exception("종료 중 대기 요청 실행");
             }
         }
-        Console.WriteLine("PASS HTTP validated FIFO, active cancellation and seven queued requests stopped");
+        Console.WriteLine("PASS HTTP validated FIFO across model changes, active cancellation and seven queued requests stopped");
     }
 
     public static void HttpPlayback(string root, int port)

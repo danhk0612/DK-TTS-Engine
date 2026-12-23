@@ -2,16 +2,22 @@
 
 Windows x64에서 한국어 안내 문장을 WAV로 만들고 재생하는 상주형 음성 합성 프로그램입니다. 트레이에서 설정을 관리하고, 명령줄이나 로컬 HTTP로 다른 프로그램과 연동할 수 있습니다. 같은 조건으로 요청한 전체 문장의 WAV를 재사용합니다.
 
-**1.0.0-preview.7 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.0.0-preview.7)**  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
+**1.0.0-preview.8 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.0.0-preview.8)**  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
 
 ## Windows x64 다운로드
 
 | 배포판 | 시작 방법 |
 | --- | --- |
-| [설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.7/DK-TTS-Setup.zip) | 전체 압축을 풀고 payload.zip을 그대로 둔 채 DK-TTS-Setup.exe를 실행합니다. |
-| [무설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.7/DK-TTS-Portable.zip) | 쓰기 가능한 새 폴더에 전체 압축을 풉니다. |
+| [설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.8/DK-TTS-Setup.zip) | 전체 압축을 풀고 payload.zip을 그대로 둔 채 DK-TTS-Setup.exe를 실행합니다. |
+| [무설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.8/DK-TTS-Portable.zip) | 쓰기 가능한 새 폴더에 전체 압축을 풉니다. |
 
-두 판 모두 **DK-TTS-Tray.exe**를 실행합니다. 코드 서명이 없는 미리보기판입니다. [SHA-256 목록](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.7/SHA256SUMS.txt)과 다운로드 파일의 해시를 대조하세요. 기존 버전을 종료하고 새 폴더를 사용하세요.
+두 판 모두 **DK-TTS-Tray.exe**를 실행합니다. 코드 서명이 없는 미리보기판입니다. [SHA-256 목록](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0-preview.8/SHA256SUMS.txt)과 다운로드 파일의 해시를 대조하세요. 기존 버전을 종료하고 새 폴더를 사용하세요.
+
+### 로컬 서버와 트레이
+
+**서버 시작**은 현재 설정을 저장하고 서버를 켭니다. **서버 중지**는 서버만 끕니다. **앱 실행 시 서버 자동 시작**은 다음 실행 때의 동작입니다. 체크박스와 포트 변경은 **저장 및 적용**으로 저장합니다.
+
+서버가 켜져 있으면 엔진, 화자, 속도, CPU 스레드, 재생 장치와 음량을 변경한 뒤 약 0.3초 후 자동으로 저장과 적용을 시작합니다. 적용 완료 후 다음 요청부터 사용합니다. 요청에서 지정한 속도는 기본값보다 우선합니다. 창의 X는 트레이로 숨기며 트레이 메뉴의 **DK TTS Engine 종료**로 완전히 종료합니다.
 
 ### 음성 선택과 업데이트
 

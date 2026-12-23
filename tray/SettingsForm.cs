@@ -8,7 +8,9 @@ sealed class SettingsForm : Form
     static readonly string[] Engines = Preferences.Engines;
     readonly NotifyIcon tray;
     readonly Label state, note, level;
-    readonly Button save, manage;
+    readonly Button save, manage, server;
+    readonly System.Windows.Forms.Timer liveTimer=new(){ Interval=300 };
+    bool serving;
     readonly LinkLabel undo;
     readonly Label speedRange;
     readonly Dictionary<string,(int Speaker,decimal Speed)> edits=new();
@@ -125,11 +127,10 @@ sealed class SettingsForm : Form
         var options=Put(this,new Panel{BackColor=Color.White},20,425,494,108);
         login=Toggle(options,"로그인할 때 자동 시작",18,15,240,saved.RunAtLogin);
         cache=Toggle(options,"전체 요청 캐시 사용",276,15,210,saved.CacheEnabled);
-        web=Toggle(options,"로컬 웹 서버 사용",18,59,213,saved.HttpEnabled);
+        web=Toggle(options,"앱 실행 시 서버 자동 시작",18,59,255,saved.HttpEnabled);
         Caption(options,"포트",276,59,55);
         port=Put(options,new NumericUpDown{AccessibleName="포트",Minimum=1024,Maximum=65535,
-            Value=saved.Port,Enabled=web.Checked},336,59,138,28);
-        web.CheckedChanged+=(_,_)=>port.Enabled=web.Checked;
+            Value=saved.Port},336,59,138,28);
         note=Caption(this,"",20,543,365);
         undo=Put(this,new LinkLabel{Text="변경 취소",LinkColor=Accent,
             TextAlign=ContentAlignment.MiddleRight},390,543,124,26);
@@ -141,26 +142,44 @@ sealed class SettingsForm : Form
             draft=dialog.Result;
             UpdateNotice();
         };
-        var hide=ActionButton("트레이로",260,105,false);
+        server=ActionButton("서버 시작",260,105,false);
         save=ActionButton("저장 및 적용",376,138,true);
-        hide.Click+=(_,_)=>Hide();
+        server.Click+=async (_,_)=>{
+            if (serving) await Run(async ()=>ShowStatus(await Controller.Run("http-stop",true)));
+            else await Apply(true);
+        };
+        liveTimer.Tick+=async (_,_)=>{
+            if (busy) return;
+            liveTimer.Stop();
+            if (!serving || !save.Enabled) return;
+            var ui=ReadInputs();
+            var next=saved with { Engine=ui.Engine, Speaker=ui.Speaker, Speed=ui.Speed,
+                Threads=ui.Threads, Device=ui.Device, Volume=ui.Volume };
+            if (next==saved) return;
+            await Run(async ()=>{
+                note.Text="서버 음성 적용 중…";
+                ShowStatus(await Controller.Save(saved,next,automatic:true));
+                saved=next;
+            });
+        };
         save.Click+=async (_,_)=>await Apply();
         engine.SelectedIndex=Array.IndexOf(Engines,saved.Engine);
         SetVoice();
-        engine.SelectedIndexChanged+=(_,_)=>{ if (!updating) SetVoice(); };
+        engine.SelectedIndexChanged+=(_,_)=>{ if (!updating) { SetVoice(); VoiceChanged(); } };
         foreach (var choice in new[]{voice,threads,output})
-            choice.SelectedIndexChanged+=(_,_)=>UpdateNotice();
+            choice.SelectedIndexChanged+=(_,_)=>VoiceChanged();
         foreach (var toggle in new[]{login,cache,web})
             toggle.CheckedChanged+=(_,_)=>UpdateNotice();
-        foreach (var number in new[]{speed,port})
-            number.ValueChanged+=(_,_)=>UpdateNotice();
-        volume.ValueChanged+=(_,_)=>UpdateNotice();
+        port.ValueChanged+=(_,_)=>UpdateNotice();
+        volume.ValueChanged+=(_,_)=>VoiceChanged();
+        speed.ValueChanged+=(_,_)=>VoiceChanged();
         var menu=new ContextMenuStrip();
         menu.Items.Add("설정 열기",null,(_,_)=>OpenSettings());
         menu.Items.Add("엔진 시작",null,async (_,_)=>await StartEngine());
         menu.Items.Add("엔진 재시작",null,async (_,_)=>await Run(async ()=>{
+            var resume=serving;
             await Controller.Run("stop",true);
-            ShowStatus(await Controller.Apply(saved,false));
+            ShowStatus(await Controller.Run(resume ? "http" : "start",options:saved));
         }));
         menu.Items.Add("재생 중지",null,async (_,_)=>await Run(async ()=>ShowStatus(await Controller.Run("play-stop",true))));
         menu.Items.Add("대기열 비우기",null,async (_,_)=>await Run(async ()=>ShowStatus(await Controller.Run("queue-clear",true))));
@@ -172,7 +191,7 @@ sealed class SettingsForm : Form
         tray=new NotifyIcon{Text=$"{Text} · {Preferences.Edition} · v{ProductBuild.Version}",Icon=smallIcon,ContextMenuStrip=menu,Visible=true};
         tray.DoubleClick+=(_,_)=>OpenSettings();
         FormClosing+=(_,e)=>{if (!exiting && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();}};
-        FormClosed+=(_,_)=>{tray.Visible=false;tray.Dispose();menu.Dispose();smallIcon.Dispose();logo.Dispose();Icon?.Dispose();};
+        FormClosed+=(_,_)=>{liveTimer.Dispose();tray.Visible=false;tray.Dispose();menu.Dispose();smallIcon.Dispose();logo.Dispose();Icon?.Dispose();};
         ResizeEnd+=(_,_)=>FitScreen();
         DpiChanged+=(_,_)=>BeginInvoke(FitScreen);
         ResumeLayout(true);
@@ -233,24 +252,37 @@ sealed class SettingsForm : Form
         UpdateNotice();
     }
 
+    void VoiceChanged()
+    {
+        if (updating || busy) return;
+        UpdateNotice();
+        liveTimer.Stop();
+        if (serving && save.Enabled) liveTimer.Start();
+    }
+
     void ShowStatus(string json)
     {
+        serving=false;
+        server.Text="서버 시작";
         if (json=="") { state.Text="엔진 중지됨"; return; }
         using var doc=JsonDocument.Parse(json);
         var portValue=doc.RootElement.GetProperty("httpPort");
-        state.Text=portValue.ValueKind==JsonValueKind.Null ? "●  실행 중" : "●  실행 중    HTTP "+portValue.GetInt32();
+        serving=portValue.ValueKind!=JsonValueKind.Null;
+        if (serving) server.Text="서버 중지";
+        state.Text=!serving ? "●  실행 중" : "●  실행 중    HTTP "+portValue.GetInt32();
     }
 
     async Task Run(Func<Task> action)
     {
         if (busy) return;
         busy=true;
-        manage.Enabled=save.Enabled=undo.Enabled=false;
+        server.Enabled=manage.Enabled=save.Enabled=undo.Enabled=false;
         foreach (var panel in Controls.OfType<Panel>()) panel.Enabled=false;
         try { await action(); }
         catch (Exception e)
         {
-            state.Text="상태 확인 필요";
+            try { ShowStatus(await Controller.Run("status",true)); }
+            catch { state.Text="상태 확인 필요"; }
             note.Text="설정을 확인하세요.";
             OpenSettings();
             MessageBox.Show(this,e.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
@@ -267,7 +299,7 @@ sealed class SettingsForm : Form
         }
     }
 
-    public async Task StartEngine() => await Run(async () =>
+    public async Task StartEngine(bool startup=false) => await Run(async () =>
     {
         state.Text="엔진 준비 중";
         try { windows=await Controller.Voices(); }
@@ -279,7 +311,7 @@ sealed class SettingsForm : Form
             OpenSettings();
             return;
         }
-        ShowStatus(await Controller.Apply(saved,false));
+        ShowStatus(await Controller.Run(startup && saved.HttpEnabled ? "http" : "start",options:saved));
     });
 
     public void OpenSettings()
@@ -335,12 +367,15 @@ sealed class SettingsForm : Form
         bool valid=!missing && voice.SelectedIndex>=0;
         bool changed=ReadInputs()!=saved;
         save.Enabled=valid;
+        server.Enabled=serving || valid;
         undo.Visible=changed;
         undo.Enabled=changed;
         note.ForeColor=!valid || changed ? Color.FromArgb(157,74,15) : Muted;
-        note.Text=missing || (!valid && Preferences.Edition=="Download") ? "모델 관리에서 선택한 모델을 다운로드하세요."
-            : !valid ? "한국어 음성이 없습니다. 음성 설치를 확인하세요."
-            : changed ? "저장하지 않은 변경 사항이 있습니다." : "저장된 설정과 같습니다.";
+        note.Text=missing ? "모델 관리에서 선택한 모델을 다운로드하세요."
+            : !valid && Preferences.Edition=="Download" && Engines.Any(n=>n!="windows" && Preferences.Available(n))
+                ? "Windows 음성 없음 · 설치한 엔진을 선택하세요."
+            : !valid ? "Windows 한국어 음성이 없습니다."
+            : changed ? "저장하지 않은 변경 사항이 있습니다." : serving ? "음성 변경은 서버에 자동 적용됩니다." : "저장된 설정과 같습니다.";
     }
 
     void RestoreSaved()
@@ -360,12 +395,12 @@ sealed class SettingsForm : Form
         SetVoice();
     }
 
-    async Task Apply() => await Run(async () =>
+    async Task Apply(bool startWeb=false) => await Run(async () =>
     {
         if (voice.SelectedIndex<0) throw new IOException("사용 가능한 한국어 음성을 선택하세요.");
         var next=ReadInputs();
         note.Text="적용 중…";
-        var response=await Controller.Save(saved,next);
+        var response=await Controller.Save(saved,next,startWeb);
         saved=next;
         edits.Clear();
         draft=null;
