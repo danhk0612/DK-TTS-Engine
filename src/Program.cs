@@ -13,9 +13,25 @@ try
         Guid.TryParseExact(slot,"N",out var id))
     {
         var path=Path.Combine(Preferences.ModelRoot(model),id.ToString("N"));
-        using var probe=new Engine(model,2,0,probe:path);
-        var sample=probe.Generate(new Request("시험입니다."));
-        return sample.Pcm.Length>2048 && sample.Pcm.Any(b=>b!=0) ? 0 : 1;
+        bool loaded=false;
+        try
+        {
+            using var probe=new Engine(model,2,0,probe:path);
+            loaded=true;
+            var sample=probe.Generate(new Request("시험입니다."));
+            return sample.Pcm.Length>2048 && sample.Pcm.Any(b=>b!=0) ? 0 : 24;
+        }
+        catch (Exception ex)
+        {
+            // Return only a category. Native loader messages can include private paths.
+            return ex.GetBaseException() switch {
+                DllNotFoundException or BadImageFormatException or EntryPointNotFoundException => 20,
+                FileNotFoundException or DirectoryNotFoundException => 21,
+                UnauthorizedAccessException => 22,
+                OutOfMemoryException => 23,
+                _ => loaded ? 26 : 25
+            };
+        }
     }
     if (args is ["--version"])
     {

@@ -2,18 +2,20 @@
 
 Windows x64에서 한국어 안내 문장을 WAV로 만들고 재생하는 상주형 음성 합성 프로그램입니다. 트레이에서 설정을 관리하고, 명령줄이나 로컬 HTTP로 다른 프로그램과 연동할 수 있습니다. 같은 조건으로 요청한 전체 문장의 WAV를 재사용합니다.
 
-**1.0.0 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.0.0)**  |  [HTTP API 문서](docs/API.md)  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
+**1.0.1 · [GitHub Release](https://github.com/danhk0612/DK-TTS-Engine/releases/tag/v1.0.1)**  |  [HTTP API 문서](docs/API.md)  |  [변경 기록](CHANGELOG.md)  |  [MIT 라이선스](LICENSE)
 
 ## Windows x64 다운로드
 
 | 배포판 | 시작 방법 |
 | --- | --- |
-| [설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0/DK-TTS-Setup.zip) | 전체 압축을 풀고 payload.zip을 그대로 둔 채 DK-TTS-Setup.exe를 실행합니다. |
-| [무설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0/DK-TTS-Portable.zip) | 쓰기 가능한 새 폴더에 전체 압축을 풉니다. |
+| [설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.1/DK-TTS-Setup.zip) | 전체 압축을 풀고 payload.zip을 그대로 둔 채 DK-TTS-Setup.exe를 실행합니다. |
+| [무설치형 ZIP](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.1/DK-TTS-Portable.zip) | 쓰기 가능한 새 폴더에 전체 압축을 풉니다. |
 
-두 판 모두 **DK-TTS-Tray.exe**를 실행합니다. 코드 서명이 없는 정식 배포판입니다. [SHA-256 목록](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.0/SHA256SUMS.txt)과 다운로드 파일의 해시를 대조하세요. 기존 버전을 종료하고 새 폴더를 사용하세요.
+두 판 모두 **DK-TTS-Tray.exe**를 실행합니다. 코드 서명이 없는 정식 배포판입니다. [SHA-256 목록](https://github.com/danhk0612/DK-TTS-Engine/releases/download/v1.0.1/SHA256SUMS.txt)과 다운로드 파일의 해시를 대조하세요. 기존 버전을 종료하고 새 폴더를 사용하세요.
 
 ### 기존 버전에서 업데이트하기
+
+v1.0.0에서 한글 경로 때문에 Supertonic 3 시험 합성에 실패했다면 앱을 v1.0.1로 업데이트하세요. 새 버전의 **모델 관리**에서 Supertonic 3를 다시 받으세요. 오류가 계속되면 프로그램 버전과 모델명, 화면의 16진수 오류 코드를 확인하세요.
 
 설정과 전체 문장 캐시는 같은 Windows 사용자 계정에서 공유합니다. 모델은 각 실행 폴더의 downloads에 남고 새 폴더로 자동 이전되지 않습니다. 이전 폴더는 새 버전의 시험을 마칠 때까지 보관하세요.
 

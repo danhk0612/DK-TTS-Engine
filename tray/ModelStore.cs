@@ -97,7 +97,7 @@ internal static class ModelStore
     static async Task ProbeAsync(string id,string slot,CancellationToken token)
     {
         var info=new ProcessStartInfo(Path.Combine(App,"DK-TTS-Engine.exe")) {
-            UseShellExecute=false,CreateNoWindow=true,ArgumentList={"--probe-model",id,slot}
+            UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=App,ArgumentList={"--probe-model",id,slot}
         };
         using var child=Process.Start(info) ?? throw new IOException("모델 시험을 시작하지 못했습니다.");
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -110,7 +110,20 @@ internal static class ModelStore
             token.ThrowIfCancellationRequested();
             throw new IOException("모델 시험 시간이 초과됐습니다.");
         }
-        Require(child.ExitCode==0,"새 모델의 시험 합성에 실패했습니다. 기존 모델을 유지합니다.");
+        if (child.ExitCode!=0)
+        {
+            string reason=child.ExitCode switch {
+                20 => "필수 DLL을 불러오지 못했습니다. 압축을 모두 풀었는지 확인하세요.",
+                21 => "모델 또는 실행 파일을 찾을 수 없습니다.",
+                22 => "모델 폴더 접근 권한을 확인하세요.",
+                23 => "사용 가능한 메모리가 부족합니다.",
+                24 => "시험 음성이 없거나 너무 짧습니다.",
+                25 => "모델 초기화에 실패했습니다.",
+                26 => "모델 로드 후 음성 생성에 실패했습니다.",
+                _ => "시험 합성 프로세스가 비정상 종료됐습니다."
+            };
+            throw new IOException($"{reason} [{id} 0x{child.ExitCode:X8}] 기존 설치 상태를 유지합니다.");
+        }
     }
 
     public static Task InstallAsync(ModelInfo model,IProgress<(long Done,long Total)> progress,CancellationToken token)

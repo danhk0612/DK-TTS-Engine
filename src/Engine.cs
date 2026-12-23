@@ -61,7 +61,12 @@ sealed class Engine : IDisposable
             return;
         }
         if (name != "supertonic") throw new ArgumentException("엔진 또는 스레드 오류");
-        string FileName(string file) => Path.Combine(folder,"model", file);
+        // Keep the installation path out of native file names, including non-ASCII user folders.
+        // Both the dedicated probe and the resident process start in the app directory.
+        string modelDirectory=Path.Combine(folder,"model");
+        if (Preferences.Edition=="Download")
+            modelDirectory=Path.GetRelativePath(Environment.CurrentDirectory,modelDirectory);
+        string FileName(string file) => Path.Combine(modelDirectory,file);
         var config = new OfflineTtsConfig();
         config.Model.NumThreads = threads;
         config.Model.Supertonic = new() {
