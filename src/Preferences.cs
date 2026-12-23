@@ -42,7 +42,8 @@ sealed record Preferences
     internal static bool Available(string name) =>
         Edition!="Download" || name=="windows" || ActiveFolder(name)!=null;
 
-    Preferences ForInstallation() => Engines.Contains(Engine) && Available(Engine) ? this :
+    // Downloaded models are local to the installation. Their absence must not change the saved voice.
+    Preferences ForInstallation() => Engines.Contains(Engine) ? this :
         this with { Engine=Engines[0], Speaker=0, Speed=1 };
 
     public string Engine { get; init; } = Engines[0];

@@ -184,7 +184,7 @@ sealed class SettingsForm : Form
         menu.Items.Add("재생 중지",null,async (_,_)=>await Run(async ()=>ShowStatus(await Controller.Run("play-stop",true))));
         menu.Items.Add("대기열 비우기",null,async (_,_)=>await Run(async ()=>ShowStatus(await Controller.Run("queue-clear",true))));
         menu.Items.Add("프로그램 정보",null,(_,_)=>MessageBox.Show(this,
-            $"DK TTS Engine v{ProductBuild.Version} · {Preferences.Edition} · Windows x64\n미리보기판 · 기계 생성 합성 음성\n사용 조건은 PACKAGE.md를 확인하세요.",
+            $"DK TTS Engine v{ProductBuild.Version} · {Preferences.Edition} · Windows x64\n기계 생성 합성 음성\n사용 조건은 {(Preferences.Edition=="Lite" ? "저장소 README.md" : "PACKAGE.md")}를 확인하세요.",
             Text,MessageBoxButtons.OK,MessageBoxIcon.Information));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("DK TTS Engine 종료",null,async (_,_)=>await ExitEngine());
@@ -305,6 +305,12 @@ sealed class SettingsForm : Form
         try { windows=await Controller.Voices(); }
         catch (IOException) { windows=[]; }
         if (Engines[engine.SelectedIndex]=="windows") SetVoice();
+        if (!Preferences.Available(saved.Engine))
+        {
+            state.Text="모델 설치 필요";
+            OpenSettings();
+            return;
+        }
         if (Preferences.Edition=="Download" && saved.Engine=="windows" && windows.Length==0)
         {
             state.Text="음성 선택 필요";

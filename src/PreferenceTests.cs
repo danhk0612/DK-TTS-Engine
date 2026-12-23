@@ -55,6 +55,20 @@ static class PreferenceTests
             Check(Preferences.Load(root)==edited);
             Console.WriteLine("PASS dictionary add edit duplicate lines limits draft preview save reload stale edit");
             var defaults = new Preferences();
+            if (Preferences.Edition=="Download")
+            {
+                foreach (var engine in new[]{"ppaso","supertonic"})
+                {
+                    var external=defaults with { Engine=engine, Speaker=engine=="ppaso"?0:3,
+                        Speed=1.15f, HttpEnabled=true, Port=18888 };
+                    external.Save(root);
+                    Check(Preferences.Load(root)==external);
+                    var changed=external with { HttpEnabled=false };
+                    changed.Save(root,external);
+                    Check(Preferences.Load(root)==changed);
+                }
+                Console.WriteLine("PASS Download preserves external voice, speed and HTTP settings across saves");
+            }
             var dict=defaults with { Pronunciations="DK=디케이\nDK TTS=엔진\n엔진=기계" };
             Check(dict.Validate().ApplyDictionary("DK TTS와 DK, SDK DK2 dk")=="엔진와 디케이, SDK DK2 dk");
             try { (dict with { Pronunciations="DK=가\nDK=나" }).Validate(); Check(false); }
