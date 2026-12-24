@@ -45,6 +45,14 @@
 3. [Tests.cs](src/Tests.cs)의 Tests.HostTests와 [ElevenHttpTests.cs](src/ElevenHttpTests.cs)의 Resident.CloudTests를 확인한다. 공개 소스에서 실행할 수 있는 격리된 모의 검사 절차부터 마련한다. HTTP 전송 중단과 재생 취소, 복수 요청의 상태 혼동을 회귀 사례로 둔다.
 4. 기존 응답과 동작을 유지하며 [P1 완료 기준](docs/ROADMAP.md#p1)을 충족시킨다. API 변경 시 문서와 예제도 같은 작업에서 갱신한다. 1.1.0에는 개별 조회 기능이 없다.
 
+## 후속 작업 · 음원 관리와 방송 조합
+
+[1.2.0 음원 계획](docs/ROADMAP.md#audio)은 설계 제안이다. 실사용 장애 대응과 P1 방송 요청 추적·중복 방지·복구·진단이 우선이다. 1.1.0의 실행 파일과 API에는 이 제안이 적용되지 않았다.
+
+- [OpenAI Realtime 합성](src/OpenAiSpeech.cs)과 [Codex CLI 문장 가공](tray/CodexRewrite.cs)은 기존 역할을 유지한다. ChatGPT·Codex의 Sound 생성 기능은 별도로 취급한다. 직접 연동 전에는 [공식 지원 범위](https://help.openai.com/en/articles/20001764-generating-sound-in-chatgpt-and-codex)를 다시 확인한다.
+- [WaveDevice.cs](src/WaveDevice.cs)의 현재 WAV 재생 경로는 PCM16 모노를 기대한다. 외부 스테레오 WAV는 가져오기 단계에서 변환하는 방안부터 검토한다. 등록 음원은 전체 문장 캐시와 분리해 캐시 삭제 후에도 보존한다.
+- 사용자 녹음과 외부 생성 음원을 먼저 지원한다. 시작음·본문·종료음을 한 요청으로 묶고, 실제 방송 전 전체 청취와 승인, 중간 취소와 반복 중단을 확인한다.
+
 ## 공개 저장소의 범위
 
 Windows x64에서 .NET 10 SDK와 PowerShell 7을 준비해 [README의 Lite 빌드 절차](README.md)를 따른다. 아이콘 생성 후 엔진과 트레이를 같은 새 출력 폴더에 게시하고 edition.txt를 Lite로 지정한다. 실제 실행은 운영 환경과 분리한다.
